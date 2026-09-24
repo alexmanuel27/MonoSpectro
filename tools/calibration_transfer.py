@@ -367,15 +367,15 @@ def plot_response(grid_c, a_c, b_c, grid_rf, a_rf, b_rf, outfile, column=False):
     FG, LB, TK, LG = ((3.4, 2.25), 6.2, 5.4, 5.4) if column else ((3.5, 3.4), 8.5, 7.5, 7.2)
     fig, axes = plt.subplots(2, 1, figsize=FG, sharex=True)
     fig.patch.set_facecolor(SURFACE)
-    panels = ((axes[0], a_rf, a_c, r"gain $a(\lambda)$"),
-              (axes[1], b_rf, b_c, r"offset $b(\lambda)$"))
+    panels = ((axes[0], a_rf, a_c, "a"), (axes[1], b_rf, b_c, "b"))
     for ax, per, joint, ylab in panels:
         ax.set_facecolor(SURFACE)
         ax.grid(True, color=GRID, lw=0.5)
         ax.set_axisbelow(True)
         ax.plot(grid_rf, per, color=C_PER, lw=1.1, ls=(0, (3.5, 2)), zorder=2)
         ax.plot(grid_c, joint, color=C_JOINT, lw=1.8, zorder=3)
-        ax.set_ylabel(ylab, fontsize=LB, color=MUTED)
+        ax.set_ylabel(ylab, fontsize=LB + 1.5, color=INK, fontweight="bold",
+                      fontstyle="italic", rotation=0, labelpad=8, va="center")
         ax.tick_params(labelsize=TK, colors=MUTED, length=2.5)
         if column:
             ax.locator_params(axis="y", nbins=4)
@@ -383,7 +383,7 @@ def plot_response(grid_c, a_c, b_c, grid_rf, a_rf, b_rf, outfile, column=False):
             ax.spines[sd].set_visible(False)
         for sd in ("left", "bottom"):
             ax.spines[sd].set_color(GRID)
-    axes[1].set_xlabel("Wavelength (nm)", fontsize=LB, color=MUTED)
+    axes[1].set_xlabel("Wavelength (nm)", fontsize=LB, color=INK, fontweight="bold")
     axes[0].legend(handles=[
         Line2D([], [], color=C_JOINT, lw=1.8, label="joint fit (4 coefficients)"),
         Line2D([], [], color=C_PER, lw=1.1, ls=(0, (3.5, 2)),
@@ -446,10 +446,10 @@ def plot_validation(grid, names, raw, fixed, ref, outfile, mean_before, mean_aft
 
     h, l = flat[0].get_legend_handles_labels()
     fig.legend(h, l, loc="upper center", bbox_to_anchor=(0.5, 1.0), frameon=False,
-               fontsize=F["leg"], labelcolor=INK_SOFT, ncols=3,
+               fontsize=F["leg"], labelcolor=INK_SOFT, ncols=2 if column else 3,
                handlelength=2.6 if column else 3.4,
                columnspacing=0.9 if column else 1.8)
-    fig.tight_layout(rect=(0.015, 0.01, 0.985, 0.93 if column else 0.945))
+    fig.tight_layout(rect=(0.015, 0.01, 0.985, 0.90 if column else 0.945))
     fig.subplots_adjust(hspace=0.42 if column else 0.32)
     fig.savefig(outfile, dpi=300 if column else 200, facecolor=SURFACE)
     plt.close(fig)
