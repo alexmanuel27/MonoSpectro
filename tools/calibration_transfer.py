@@ -397,7 +397,7 @@ def plot_response(grid_c, a_c, b_c, grid_rf, a_rf, b_rf, outfile, column=False,
 
 # ------------------------------------------------------------------ plot
 def plot_validation(grid, names, raw, fixed, ref, outfile, mean_before, mean_after,
-                    column=False):
+                    column=False, shade=None):
     n = len(names)
     ncols = 2 if n > 1 else 1
     nrows = int(np.ceil(n / ncols))
@@ -425,6 +425,9 @@ def plot_validation(grid, names, raw, fixed, ref, outfile, mean_before, mean_aft
         if column:
             ax.locator_params(axis="x", nbins=4)
             ax.locator_params(axis="y", nbins=4)
+        if shade is not None:                      # where the output was clipped to zero
+            ax.fill_between(grid, 0, 1, where=shade[names.index(nm)], color="#ececec",
+                            transform=ax.get_xaxis_transform(), linewidth=0, zorder=0)
         ax.plot(grid, y, color=C_REF, linewidth=F["lw"][0], linestyle=F["dash"],
                 label="Reference instrument (dashed)")
         ax.plot(grid, r, color=C_RAW, linewidth=F["lw"][1], alpha=0.85,
