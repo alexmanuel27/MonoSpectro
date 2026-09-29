@@ -347,7 +347,8 @@ def leave_one_out_cheb(X, Y, grid, degree):
     return float(np.mean(errs)), errs
 
 
-def plot_response(grid_c, a_c, b_c, grid_rf, a_rf, b_rf, outfile, column=False):
+def plot_response(grid_c, a_c, b_c, grid_rf, a_rf, b_rf, outfile, column=False,
+                  joint_label="joint fit (4 coefficients)"):
     """The fitted response function: what the correction actually is.
 
     Both curves describe the same relation, A_ref = a(lambda)*A_dev + b(lambda).
@@ -385,7 +386,7 @@ def plot_response(grid_c, a_c, b_c, grid_rf, a_rf, b_rf, outfile, column=False):
             ax.spines[sd].set_color(GRID)
     axes[1].set_xlabel("Wavelength (nm)", fontsize=LB, color=INK, fontweight="bold")
     axes[0].legend(handles=[
-        Line2D([], [], color=C_JOINT, lw=1.8, label="joint fit (4 coefficients)"),
+        Line2D([], [], color=C_JOINT, lw=1.8, label=joint_label),
         Line2D([], [], color=C_PER, lw=1.1, ls=(0, (3.5, 2)),
                label="per wavelength (722 coefficients)")],
         loc="best", frameon=False, fontsize=LG, labelcolor=INK)
