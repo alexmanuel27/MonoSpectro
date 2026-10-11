@@ -429,7 +429,7 @@ def plot_validation(grid, names, raw, fixed, ref, outfile, mean_before, mean_aft
             ax.fill_between(grid, 0, 1, where=shade[names.index(nm)], color="#ececec",
                             transform=ax.get_xaxis_transform(), linewidth=0, zorder=0)
         ax.plot(grid, y, color=C_REF, linewidth=F["lw"][0], linestyle=F["dash"],
-                label="Reference instrument (dashed)")
+                label="Reference instrument")
         ax.plot(grid, r, color=C_RAW, linewidth=F["lw"][1], alpha=0.85,
                 label="MonoSpectro, uncorrected")
         ax.plot(grid, f, color=C_FIX, linewidth=F["lw"][2],
@@ -449,11 +449,18 @@ def plot_validation(grid, names, raw, fixed, ref, outfile, mean_before, mean_aft
                                         color=INK_SOFT)
 
     h, l = flat[0].get_legend_handles_labels()
-    fig.legend(h, l, loc="upper center", bbox_to_anchor=(0.5, 1.0), frameon=False,
-               fontsize=F["leg"], labelcolor=INK_SOFT, ncols=2 if column else 3,
-               handlelength=2.6 if column else 3.4,
-               columnspacing=0.9 if column else 1.8)
-    fig.tight_layout(rect=(0.015, 0.01, 0.985, 0.90 if column else 0.945))
+    if n < len(flat):                              # an empty panel holds the legend
+        flat[n].set_visible(True); flat[n].axis("off")
+        flat[n].legend(h, l, loc="center", frameon=False, fontsize=F["leg"],
+                       labelcolor=INK_SOFT, handlelength=2.6 if column else 3.4)
+        top = 0.995
+    else:
+        fig.legend(h, l, loc="upper center", bbox_to_anchor=(0.5, 1.0), frameon=False,
+                   fontsize=F["leg"], labelcolor=INK_SOFT, ncols=2 if column else 3,
+                   handlelength=2.6 if column else 3.4,
+                   columnspacing=0.9 if column else 1.8)
+        top = 0.90 if column else 0.945
+    fig.tight_layout(rect=(0.015, 0.01, 0.985, top))
     fig.subplots_adjust(hspace=0.42 if column else 0.32)
     fig.savefig(outfile, dpi=300 if column else 200, facecolor=SURFACE)
     plt.close(fig)

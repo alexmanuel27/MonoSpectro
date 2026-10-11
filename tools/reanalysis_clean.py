@@ -36,9 +36,10 @@ def cols(X, T, kind):
             "M3 linear gain, no offset":[X, X*T],
             "M4 linear gain+offset":    [X, X*T, one, T],
             "M5 quadratic (6)":         [X, X*T, X*T**2, one, T, T**2],
-            "M6 cubic (8)":             [X, X*T, X*T**2, X*T**3, one, T, T**2, T**3]}[kind]
+            "M6 cubic (8)":             [X, X*T, X*T**2, X*T**3, one, T, T**2, T**3],
+            "M7 linear gain + A^2 (3)": [X, X*T, X**2]}[kind]
 NC = {"M1 scalar gain":1, "M2 gain+offset (const)":2, "M3 linear gain, no offset":2,
-      "M4 linear gain+offset":4, "M5 quadratic (6)":6, "M6 cubic (8)":8}
+      "M4 linear gain+offset":4, "M5 quadratic (6)":6, "M6 cubic (8)":8, "M7 linear gain + A^2 (3)":3}
 PW = "PW per-wavelength (722)"
 PW_SMOOTH = [0, 31, 61, 101]
 
