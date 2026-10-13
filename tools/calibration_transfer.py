@@ -397,7 +397,7 @@ def plot_response(grid_c, a_c, b_c, grid_rf, a_rf, b_rf, outfile, column=False,
 
 # ------------------------------------------------------------------ plot
 def plot_validation(grid, names, raw, fixed, ref, outfile, mean_before, mean_after,
-                    column=False, shade=None):
+                    column=False, shade=None, photo=None):
     n = len(names)
     ncols = 2 if n > 1 else 1
     nrows = int(np.ceil(n / ncols))
@@ -436,8 +436,9 @@ def plot_validation(grid, names, raw, fixed, ref, outfile, mean_before, mean_aft
                 label="MonoSpectro, corrected")
         ax.set_title(nm, fontsize=F["title"], color=INK, loc="left",
                      pad=3 if column else 6)
-        ax.text(0.98, 0.94, f"RMSE {rmse(r, y):.2f} \u2192 {rmse(f, y):.2f}",
-                transform=ax.transAxes, ha="right", va="top",
+        right = grid[np.argmax(y)] > grid.mean()   # keep the note clear of the band
+        ax.text(0.03 if right else 0.98, 0.94, f"RMSE {rmse(r, y):.2f} \u2192 {rmse(f, y):.2f}",
+                transform=ax.transAxes, ha="left" if right else "right", va="top",
                 fontsize=F["note"], color=INK_SOFT)
         ax.set_xlim(grid[0], grid[-1])
     for ax in flat[n:]:
@@ -449,7 +450,10 @@ def plot_validation(grid, names, raw, fixed, ref, outfile, mean_before, mean_aft
                                         color=INK_SOFT)
 
     h, l = flat[0].get_legend_handles_labels()
-    if n < len(flat):                              # an empty panel holds the legend
+    if photo is not None and n < len(flat):        # an empty panel holds a photograph
+        flat[n].set_visible(True); flat[n].axis("off")
+        flat[n].imshow(plt.imread(photo)); flat[n].set_anchor("C")
+    if n < len(flat) and photo is None:            # an empty panel holds the legend
         flat[n].set_visible(True); flat[n].axis("off")
         flat[n].legend(h, l, loc="center", frameon=False, fontsize=F["leg"],
                        labelcolor=INK_SOFT, handlelength=2.6 if column else 3.4)
@@ -462,6 +466,9 @@ def plot_validation(grid, names, raw, fixed, ref, outfile, mean_before, mean_aft
         top = 0.90 if column else 0.945
     fig.tight_layout(rect=(0.015, 0.01, 0.985, top))
     fig.subplots_adjust(hspace=0.42 if column else 0.32)
+    if photo is not None and n < len(flat):        # let the photo fill its whole cell
+        a, b = axes[0][ncols - 1].get_position(), axes[nrows - 1][0].get_position()
+        flat[n].set_position([a.x0, b.y0 - 0.07, a.width, b.height + 0.11])
     fig.savefig(outfile, dpi=300 if column else 200, facecolor=SURFACE)
     plt.close(fig)
     print(f"saved: {outfile}")

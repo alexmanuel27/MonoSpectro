@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Figures 2 and 3 of the V4 letter: A_ref = (g0 + g1 t) A_dev + h A_dev^2, three
 validation dyes, 25-nm input smoothing, clip at zero.
-    python3 tools/figs_v4.py OUTDIR"""
+    python3 tools/figs_v4.py OUTDIR [PHOTO]"""
 import sys, numpy as np
 sys.path.insert(0, "tools")
 import matplotlib; matplotlib.use("Agg")
@@ -48,8 +48,10 @@ fig.tight_layout(pad=0.4, h_pad=0.8)
 fig.savefig(f"{out}/fig2_response_function.png", dpi=300, facecolor=SURFACE)
 plt.close(fig)
 
-XV, YV = R.XTE[:3], R.YTE[:3]
-Pu = R.fit_predict(K, R.XTR, R.YTR, XV, E, S, False); P = np.maximum(Pu, 0)
-ct.plot_validation(W, R.NAMES[:3], XV[:, E], P, YV[:, E], f"{out}/fig4_test_validation.png",
-                   0, 0, column=True, shade=list(Pu < 0))
+ORDER = [0, 2, 1]                                  # methylene blue, rhodamine B, congo red: as in the photo
+XV, YV = R.XTE[ORDER], R.YTE[ORDER]
+P = np.maximum(R.fit_predict(K, R.XTR, R.YTR, XV, E, S, False), 0)
+photo = sys.argv[2] if len(sys.argv) > 2 else None
+ct.plot_validation(W, [R.NAMES[i] for i in ORDER], XV[:, E], P, YV[:, E], f"{out}/fig4_test_validation.png",
+                   0, 0, column=True, photo=photo)
 print(f"g0={g0:.3f} g1={g1:.3f} h={h:.3f}; per dye", np.round(R.score(P, YV, E), 3))
