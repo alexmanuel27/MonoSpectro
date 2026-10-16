@@ -43,3 +43,10 @@ for lo, hi in [(0.1, 0.5), (0.5, 1.0), (1.0, 1.6), (0.5, 1.6)]:
     m = (Y >= lo) & (Y < hi)
     print(f"A_ref {lo}-{hi}: n={m.sum():3d}  median A_ref/A_dev {np.median(Y[m]/Xs[m]):.1f}  "
           f"median rel. error raw {np.median(Xr[m]/Y[m]-1)*100:+.0f} %, corrected {np.median(P[m]/Y[m]-1)*100:+.0f} %")
+
+# leave-one-dye-out over all 12 solutions: the check independent of the post-hoc A^2 choice
+X12, Y12 = np.vstack([R.XTR, XV]), np.vstack([R.YTR, YV])
+lodo = lambda k: np.mean([ct.rmse(R.fit_predict(k, np.delete(X12, i, 0), np.delete(Y12, i, 0), X12[i:i+1], E, S, True)[0], Y12[i, E])
+                          for i in range(len(X12))])
+print("\nLODO over 12: none %.2f;" % np.mean([ct.rmse(x[E], y[E]) for x, y in zip(X12, Y12)]),
+      ", ".join(f"{lab} {lodo(k):.3f}" for lab, k in rows))
