@@ -50,3 +50,16 @@ lodo = lambda k: np.mean([ct.rmse(R.fit_predict(k, np.delete(X12, i, 0), np.dele
                           for i in range(len(X12))])
 print("\nLODO over 12: none %.2f;" % np.mean([ct.rmse(x[E], y[E]) for x, y in zip(X12, Y12)]),
       ", ".join(f"{lab} {lodo(k):.3f}" for lab, k in rows))
+
+# Sec. III: calibration-set compression that motivates the quadratic term, and coefficient uncertainty
+for lo, hi in [(0.1, 0.5), (2.0, 4.0)]:
+    m = (B >= lo) & (B < hi); print(f"calibration A_ref {lo}-{hi}: median A_ref/A_dev {np.median(B[m]/A[m]):.1f}")
+def fit3(idx):
+    a, b = A[idx], B[idx]; T = np.tile(t, (len(idx), 1))
+    return np.linalg.lstsq(np.stack([a.ravel(), (a*T).ravel(), (a**2).ravel()], 1), b.ravel(), rcond=None)[0]
+bs = np.array([fit3(r) for r in np.random.default_rng(0).integers(0, 9, (2000, 9))])
+print("bootstrap sd g0,g1,h", np.round(bs.std(0), 2), " r(g0,h) %.2f" % np.corrcoef(bs[:, 0], bs[:, 2])[0, 1],
+      " local slope at A_dev=0.3: 420 nm %.1f, 780 nm %.1f" % (c[0]-c[1]+0.6*c[2], c[0]+c[1]+0.6*c[2]))
+# Sec. V: RMSE after aligning the corrected band maxima with the reference
+al = [ct.rmse(np.interp(W, W + (W[np.argmax(Y[i])] - W[np.argmax(P[i])]), P[i]), Y[i]) for i in range(3)]
+print("RMSE with maxima aligned %.3f (was %.3f)" % (np.mean(al), score(P).mean()))
