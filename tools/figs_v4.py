@@ -26,6 +26,8 @@ for ax in (a1, a2):
     ax.tick_params(labelsize=5.4, colors=MUTED, length=2.5)
     for sd in ("top", "right"): ax.spines[sd].set_visible(False)
     for sd in ("left", "bottom"): ax.spines[sd].set_color(GRID)
+for ax, lab in ((a1, "(a)"), (a2, "(b)")):
+    ax.text(-0.13, 1.04, lab, transform=ax.transAxes, fontsize=7, fontweight="bold", color=INK, va="bottom")
 a1.plot(W, pa, color=C_P, lw=1.0, ls=(0, (3.5, 2)))
 a1.plot(W, g, color=C_J, lw=1.8)
 a1.set_xlabel("Wavelength (nm)", fontsize=6.2, color=INK, fontweight="bold")
