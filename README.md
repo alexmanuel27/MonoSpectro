@@ -170,20 +170,24 @@ flowchart LR
     D --> E["Mono sensor<br/>OV9281"]
     E --> F["ROI row-average<br/>(intensity vs pixel)"]
     F --> G["Wavelength axis<br/>polynomial px -> nm"]
-    G --> H["Absorbance<br/>A = log10(I0 / I)"]
+    G --> H["Absorbance<br/>A = log10((I0-D) / (I-D))"]
     H --> I[Live chart + CSV export]
 ```
 
-1. **Capture** — `picamera2` streams frames from the monochrome sensor. No Bayer
-   interpolation stands between the light and the numbers, which is the main reason for
-   choosing a mono camera over a colour one.
+1. **Capture** — `picamera2` reads the sensor's **RAW 10-bit** stream in a background
+   thread. No Bayer interpolation and no ISP tone curve stand between the light and the
+   numbers: counts are linear in light, 0–1023. (If the RAW stream is unavailable the app
+   falls back to the processed 8-bit image and says so in the interface.)
 2. **ROI** — you draw a rectangle over the spectral line. Every column inside it is
    averaged vertically, giving one intensity value per pixel column.
 3. **Wavelength axis** — a 1st or 2nd degree polynomial maps pixel position to
    nanometres. Coefficients live in `calibration.json`.
-4. **Absorbance** — capture a blank (`Blank`) to store *I₀*, then every subsequent
-   frame is reported as `A = log10(I₀ / I)`.
-5. **Export** — `Save Abs` downloads a CSV with `Pixel, Wavelength_nm, abs`.
+4. **Absorbance** — `Dark` (light blocked) and `Blank` (solvent) are each averaged over
+   N fresh frames on the Pi and stored there; `Save Abs` averages N frames of the sample
+   and computes `A = log10((I₀ − D) / (I − D))`.
+5. **Export** — the CSV carries a `#` header with every setting needed to reproduce the
+   measurement, plus the raw intensities. If `response.json` exists, a corrected
+   absorbance column is added (see *Correcting absorbance live*).
 
 ## Hardware
 
@@ -233,8 +237,8 @@ Two things matter more than optical precision here:
 
 - **Light-tightness.** Any stray light reaching the sensor raises the floor of *I* and
   flattens your absorbance peaks. Print the body in opaque filament.
-- **The sensor is 8-bit.** Intensity saturates at 255, so set exposure and gain to put
-  the brightest part of the blank near — but not at — that ceiling.
+- **The sensor is 10-bit.** Read RAW, intensity saturates at 1023, so set exposure and
+  gain to put the brightest part of the blank near — but not at — that ceiling.
 
 > **Known limitation:** the NoIR camera carries no IR-cut filter and the sensor responds
 > out to roughly 1000 nm, so near-infrared leaks into the measurement. A BG38 or UG11
@@ -357,8 +361,10 @@ atomically, and `roi.json` is only rewritten when the value actually changes —
 browser posts its ROI five times a second, and writing that to an SD card every time
 wears the card out for nothing.
 
-The blank reference and any calibration points you are part-way through marking live in
-the browser tab and are gone when you reload. That is worth knowing before you close it.
+The dark and the blank live in the app's memory on the Pi, together with the exposure,
+gain and ROI they were taken at; changing any of those discards them, and so does
+restarting the app. Calibration points you are part-way through marking live in the
+browser tab and are gone when you reload.
 
 The browser polls `/spectrum` every 200 ms and redraws. The camera image arrives
 separately as an MJPEG stream, so the video and the chart are independent: if the chart
@@ -396,9 +402,9 @@ you throw away signal.
 > first, take the blank second.
 
 **The chart.** The green trace is the live spectrum: wavelength on X, raw intensity
-0–255 on Y. Red dots are calibration points you have picked. **Y saturates at 255** —
-the sensor is 8 bits, so a peak sitting flat at 255 is clipped and its true height is
-unknown, and any absorbance computed from it is wrong. Use exposure and gain to put the
+0–1023 on Y (RAW). Red dots are calibration points you have picked. **Y saturates at
+1023** — a peak sitting flat at the top is clipped and its true height is unknown, and
+any absorbance computed from it is wrong; *Save Abs* warns how many columns saturated. Use exposure and gain to put the
 brightest part of your *blank* just below the ceiling.
 
 **The sidebar.** **Exposure** and **Gain** are sent straight to the camera via
@@ -429,31 +435,55 @@ exception instead of leaving you looking at a black rectangle.
 
 ### Taking a measurement
 
-The order matters. The blank has to be taken under exactly the conditions the sample
-will be measured in — same exposure, same gain, same ROI.
+The order matters. Dark and blank have to be taken under exactly the conditions the
+sample will be measured in — same exposure, same gain, same ROI. The app enforces it:
+changing any of them discards both, and *Save Abs* refuses (409) if they no longer match.
 
-1. **Frame it.** Put the blank in the beam, set the ROI over the streak, adjust exposure
-   and gain until the brightest point sits just under 255.
-2. **Calibrate the wavelength axis**, if you have not already (both methods are below).
-3. **Blank.** With the solvent-only cuvette in place, press it. The current spectrum is
-   stored in memory as *I₀*, and *Save Abs* unlocks.
-4. **Save Abs.** Swap in the sample and press it. Your browser downloads a CSV.
+1. **Warm up the lamp** for 10–15 minutes; a halogen drifts while it heats.
+2. **Frame it.** Put the blank in the beam, set the ROI over the streak, adjust exposure
+   and gain until the brightest point sits just under 1023.
+3. **Calibrate the wavelength axis**, if you have not already (both methods are below).
+4. **Frames.** Choose how many frames each measurement averages (default 20). Noise
+   falls roughly as 1/√N.
+5. **Dark.** Block the light (lamp off or a cap over the slit) and press it.
+   Optional but recommended — it removes the sensor's offset and stray light.
+6. **Blank.** With the solvent-only cuvette in place, press it. *Save Abs* unlocks.
+7. **Save Abs.** Swap in the sample and press it. Your browser downloads a CSV.
 
-Absorbance is computed in the browser, per point:
+Absorbance is computed on the Pi, per point (`spectro_math.absorbance`):
 
-```js
-A = log10( max(I0, 1) / max(I, 1) )
+```python
+A = log10( max(I0 - D, 1) / max(I - D, 1) )
 ```
 
-The `max(…, 1)` guards against a division by zero on dead pixels. It also means a truly
-black pixel reports `log10(I0)` rather than infinity — a ceiling, not an error.
+The `max(…, 1)` guards against a division by zero. It also means a truly black column
+reports a ceiling rather than infinity — not an error, but not a number to trust.
 
 The file is named `abs_<date>_<time>.csv` and lands in your browser's download folder,
 **not on the Pi**. Rename it to something meaningful straight away; a folder of
 timestamps is unusable a month later.
 
-> **Save Abs refuses to run without a blank.** That is deliberate — there is no
-> sensible absorbance without a reference.
+### Correcting absorbance live
+
+The model in *What the correction is* can run on the instrument. Put a `response.json`
+next to `app.py` and restart; every *Save Abs* then adds an `abs_corrected` column,
+computed exactly as in the analysis (`spectro_math.apply_response`: 1 nm grid, 25 nm
+Savitzky-Golay, the model, clip at zero; empty outside the fitted range).
+
+```json
+{"g0": 2.320, "g1": -1.364, "h": 1.943, "lambda_min": 420, "lambda_max": 780, "smooth_nm": 25}
+```
+
+**The paper's coefficients are not valid for RAW data.** They were fitted on the old
+tone-curved 8-bit image, whose compression is part of what the `h·A²` term corrects.
+Refit with spectra measured through the RAW stream:
+
+```bash
+python3 tools/fit_response.py my_monospectro_csvs/ my_reference_exports/ -o response.json
+```
+
+It pairs files by name, prints leave-one-out RMSE next to the uncorrected error, and
+writes `response.json`. Only use it if the leave-one-out number is clearly better.
 
 ### Calibrating the wavelength axis
 
@@ -572,7 +602,8 @@ Useful if you want to script the instrument instead of clicking it.
 | --- | --- | --- | --- |
 | GET | `/` | — | the interface |
 | GET | `/video_feed` | — | MJPEG stream, grayscale, JPEG quality 70 |
-| POST | `/spectrum` | `{"selection": {x1,y1,x2,y2}}`, optional | `{wavelengths, intensities, pixels, is_calibrated, coeffs, roi, camera_error}` |
+| POST | `/spectrum` | `{"selection": {x1,y1,x2,y2}}`, optional | `{wavelengths, intensities, pixels, is_calibrated, coeffs, roi, camera_error, saturation, pixel_format, exposure_us, gain, dark_at, blank_at, response_model}` |
+| POST | `/measure` | `{"kind": "dark"\|"blank"\|"sample", "frames": n}` | dark/blank: JSON status; sample: the CSV (409 without a blank or if settings changed) |
 | POST | `/calibrate_manual` | `{"points": [{pixel, wavelength}, …]}` | `{"status", "coeffs", "degree"}` |
 | POST | `/calibrate_samples` | multipart: `diy_0`, `com_0`, `diy_1`, … | `{"status", "count", "degree", "coeffs", "skipped"}` |
 | POST | `/delete_calibration` | — | `{"status": "success"}` |
@@ -590,21 +621,37 @@ instrument, not a service to put on the internet.
 | Red banner above the video | The camera failed to start; the banner carries the exception |
 | Video black, no banner | Camera streaming but nothing reaching it. Check the lamp and the light path |
 | Green box not on the spectral line | Adjust the ROI. The box is drawn from the real rendered geometry, so where you see it is where it reads |
-| Flat trace pinned at 255 | Saturated. Drop exposure, then gain |
+| Flat trace pinned at the top | Saturated. Drop exposure, then gain |
 | Peaks in the right place, absorbance too low | ROI includes dark rows above or below the streak |
 | Absorbance negative | Blank was dimmer than the sample — usually the blank was taken at a different exposure |
-| *Save Abs* greyed out | No blank yet, or the ROI changed since you took one |
+| *Save Abs* greyed out | No blank yet, or ROI / exposure / gain changed since you took one |
 | Wavelengths wildly wrong after Sync | Too few pairs, or several samples peaking at the same wavelength |
 
 ## Data format
 
-Exported spectra:
+Exported spectra start with `#` metadata lines, then the data:
 
 ```csv
-Pixel,Wavelength_nm,abs
-100.00,401.23,0.0389
-101.00,402.31,0.0512
+# MonoSpectro absorbance
+# date: 2026-10-21T10:42:12
+# frames_averaged: 20
+# pixel_format: R10
+# saturation_level: 1023
+# exposure_us: 50000
+# analogue_gain: 11.0
+# roi: 0,380,1279,420
+# wavelength_coeffs: [0.000559, 0.9113, -20.13]
+# blank: 2026-10-21T10:41:50, 20 frames
+# dark: 2026-10-21T10:41:31, 20 frames
+# response_model: none
+# saturated_columns: sample 0, blank 0
+Pixel,Wavelength_nm,I_sample,I_blank,I_dark,abs
+100.00,401.23,812.4,845.1,31.2,0.0177
 ```
+
+An `abs_corrected` column is added when `response.json` is loaded. Read it with
+`pandas.read_csv(path, comment="#")`. Files exported before this format (no header,
+`Pixel,Wavelength_nm,abs`) read the same way.
 
 `calibration.json` holds the pixel→nm polynomial, highest degree first:
 
@@ -617,7 +664,8 @@ This file is **device-specific** and gitignored — yours will differ from the e
 ## Repository layout
 
 ```
-├── app.py                     # Flask server: camera stream, spectrum, calibration
+├── app.py                     # Flask server: RAW capture, measurements, calibration
+├── spectro_math.py            # Absorbance, smoothing and response model (Pi and desktop)
 ├── templates/index.html       # Web interface
 ├── static/
 │   ├── script.js              # Front-end logic
@@ -629,6 +677,7 @@ This file is **device-specific** and gitignored — yours will differ from the e
 │   ├── repeatability.py       # Repeatability table
 │   ├── reanalysis_clean.py    # Data loading, smoothing and model fitting used by the above
 │   ├── calibration_transfer.py  # Shared helpers (file readers, Savitzky-Golay, plots)
+│   ├── fit_response.py        # Fit response.json from paired measurements
 │   ├── log_spectrum.py        # Log raw intensity spectra from a running instrument
 │   ├── plot_training_set.py   # The nine calibration pairs
 │   ├── plot_system_diagram.py # Optical path and signal-chain drawing
@@ -650,9 +699,10 @@ processed figures are.
 - [ ] Fluorescence mode — 430 nm blue LED excitation for chlorophyll, emission read
       near 685 nm by the AS7265x. This is what the instrument was built for
 - [ ] IR-cut filter (BG38 / UG11) to stop NIR leakage through the NoIR sensor
-- [ ] Dark-frame subtraction to compensate sensor noise at long exposures
+- [x] Dark-frame subtraction, frame averaging and RAW 10-bit capture
+- [ ] Refit the response model on RAW data (re-measure the training set)
 - [ ] Save/load named calibration profiles instead of a single global file
-- [ ] Dark-current reference stored alongside the blank, so absorbance survives a restart
+- [ ] Dark and blank that survive a restart
 - [ ] Store measurement sessions server-side instead of one-shot CSV downloads
 - [ ] Transmittance and concentration (Beer–Lambert) readouts
 

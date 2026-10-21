@@ -24,12 +24,17 @@
       <button onclick="updateROI()" class="btn btn-blue">Apply ROI</button>
     </div>
     <div class="spacer"></div>
-    <button onclick="takeRef()" class="btn btn-grey">Blank</button>
-    <button id="btnAbs" onclick="saveAbs()" class="btn btn-green" disabled>Save Abs</button>
+    <div class="roi-fields">
+      <label>Frames <input type="number" id="framesNum" min="1" max="200" value="20"></label>
+    </div>
+    <button onclick="measure('dark')" class="btn btn-grey measure-btn" title="Cover the light first">Dark</button>
+    <button onclick="measure('blank')" class="btn btn-grey measure-btn">Blank</button>
+    <button id="btnAbs" onclick="measure('sample')" class="btn btn-green measure-btn" disabled>Save Abs</button>
     <button id="calBtn" onclick="toggleCalMode()" class="btn btn-pink">Calibrate on chart</button>
     <button onclick="openSampleModal()" class="btn btn-purple">Sync</button>
   </div>
 
+  <p class="hint" id="refStatus">Dark — · Blank —</p>
   <div id="chartContainer" class="graph-wrapper"><canvas id="mainChart"></canvas></div>
 </main>
 
@@ -52,7 +57,8 @@
       </div>
       <input type="range" id="gainRange" min="1" max="20" step="0.5" value="10">
     </div>
-    <p class="hint">Raise exposure first. Gain also amplifies noise.</p>
+    <p class="hint">Raise exposure first. Gain also amplifies noise. Changing either discards the dark and the blank.</p>
+    <p class="hint" id="camApplied">Camera: —</p>
   </section>
 
   <section class="card">

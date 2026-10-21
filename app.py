@@ -1,18 +1,24 @@
 """MonoSpectro — Flask server for the camera spectrometer.
 
-Streams the monochrome sensor, extracts a spectrum from a region of interest,
-maps pixel position to wavelength, and serves a browser interface on port 5000.
+A background thread captures frames continuously, so measuring never depends on
+a browser showing the video. Frames come from the sensor's RAW stream (linear,
+10-bit) when it is available, not from the ISP's processed image, whose tone
+curve makes log10(I0/I) non-linear. A measurement averages N frames, subtracts
+a dark spectrum and writes every setting it used into the CSV header.
 """
 
 import json
 import os
 import threading
 import time
+from datetime import datetime
 
 import cv2
 import numpy as np
 import pandas as pd
 from flask import Flask, Response, jsonify, render_template, request
+
+import spectro_math as sm
 
 try:
     from picamera2 import Picamera2
@@ -21,9 +27,10 @@ except ImportError:                                   # dev machine without the 
 
 app = Flask(__name__)
 
-FRAME_W, FRAME_H = 1280, 720
-ROI_FILE, CAL_FILE = "roi.json", "calibration.json"
+ROI_FILE, CAL_FILE, RESPONSE_FILE = "roi.json", "calibration.json", "response.json"
 DEFAULT_ROI = {"x1": 100, "y1": 300, "x2": 1100, "y2": 420}
+DEFAULT_EXPOSURE_MS, DEFAULT_GAIN = 50, 11.0          # manual from the first frame: no auto-exposure
+MAX_FRAMES = 200
 
 # Wavelengths assumed when nothing has been calibrated yet. A placeholder, not a
 # measurement — the interface says so.
@@ -33,10 +40,15 @@ FALLBACK_MIN_NM, FALLBACK_MAX_NM = 350.0, 750.0
 SANITY_MIN_NM, SANITY_MAX_NM = 200.0, 1100.0
 
 _state_lock = threading.Lock()
-latest_spectrum: list = []
+frame, frame_meta, frame_seq = None, {}, 0
+frame_w, frame_h = 1280, 800                          # replaced by the real frame at start-up
+bits, pixel_format = 8, "none"
 calibration_coeffs = None
 selection = dict(DEFAULT_ROI)
+response_model = None
+refs = {}                                             # "dark" / "blank" -> values + the settings they were taken with
 camera_error = None
+picam2 = None
 
 
 # --------------------------------------------------------------------- state
@@ -49,28 +61,32 @@ def sanitise_roi(raw):
 
     x1, x2 = sorted((x1, x2))
     y1, y2 = sorted((y1, y2))
-    x1, x2 = max(0, x1), min(FRAME_W, x2)
-    y1, y2 = max(0, y1), min(FRAME_H, y2)
+    x1, x2 = max(0, x1), min(frame_w, x2)
+    y1, y2 = max(0, y1), min(frame_h, y2)
     if x2 - x1 < 2 or y2 - y1 < 2:
         raise ValueError("ROI must be at least 2x2 pixels inside the frame")
     return {"x1": x1, "y1": y1, "x2": x2, "y2": y2}
 
 
+def load_json(path):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
 def load_settings():
-    global calibration_coeffs, selection
-    if os.path.exists(CAL_FILE):
-        try:
-            with open(CAL_FILE) as f:
-                coeffs = json.load(f).get("coeffs")
-            calibration_coeffs = list(coeffs) if coeffs else None
-        except (OSError, ValueError, TypeError):
-            calibration_coeffs = None
-    if os.path.exists(ROI_FILE):
-        try:
-            with open(ROI_FILE) as f:
-                selection = sanitise_roi(json.load(f))
-        except (OSError, ValueError, TypeError):
-            selection = dict(DEFAULT_ROI)
+    global calibration_coeffs, selection, response_model
+    coeffs = (load_json(CAL_FILE) or {}).get("coeffs")
+    calibration_coeffs = list(coeffs) if coeffs else None
+    try:
+        selection = sanitise_roi(load_json(ROI_FILE))
+    except (ValueError, TypeError):
+        selection = sanitise_roi(DEFAULT_ROI)
+    model = load_json(RESPONSE_FILE)
+    needed = {"g0", "g1", "h", "lambda_min", "lambda_max"}
+    response_model = model if isinstance(model, dict) and needed <= model.keys() else None
 
 
 def save_json(path, payload):
@@ -81,23 +97,118 @@ def save_json(path, payload):
     os.replace(tmp, path)
 
 
-load_settings()
-
-
 # -------------------------------------------------------------------- camera
-picam2 = None
-if Picamera2 is not None:
+def unpack_raw10(a, w, h, fmt):
+    """RAW10 arrives unpacked (2 bytes per pixel) or CSI-2 packed (4 pixels in 5 bytes)."""
+    if "CSI2P" in fmt:
+        b = a[:h, : w * 5 // 4].astype(np.uint16).reshape(h, w // 4, 5)
+        px = (b[..., :4] << 2) | ((b[..., 4:5] >> np.array([0, 2, 4, 6], np.uint16)) & 3)
+        return px.reshape(h, w)
+    if a.dtype == np.uint8:
+        a = a.view(np.uint16)
+    return a[:h, :w]
+
+
+def manual(cam):
+    """Controls that switch auto-exposure off. Older libcamera knows AeEnable; 0.5+
+    replaced it with ExposureTimeMode / AnalogueGainMode (1 = manual)."""
+    known = cam.camera_controls
+    if "ExposureTimeMode" in known:
+        return {"ExposureTimeMode": 1, "AnalogueGainMode": 1}
+    return {"AeEnable": False} if "AeEnable" in known else {}
+
+
+def start_camera():
+    """Prefer the linear RAW stream; fall back to the processed 8-bit image so the
+    instrument still works (and says so) if the RAW stream cannot be configured."""
+    global picam2, frame_w, frame_h, bits, pixel_format, camera_error
+    if Picamera2 is None:
+        camera_error = "picamera2 is not installed"
+        return None
     try:
-        picam2 = Picamera2()
-        picam2.configure(picam2.create_still_configuration(main={"size": (FRAME_W, FRAME_H)}))
-        picam2.start()
+        cam = Picamera2()
+        controls = {**manual(cam), "ExposureTime": DEFAULT_EXPOSURE_MS * 1000,
+                    "AnalogueGain": DEFAULT_GAIN,
+                    "FrameDurationLimits": (1000, 200_000)}   # allow exposures up to 200 ms
+        try:
+            cam.configure(cam.create_video_configuration(
+                main={"size": (640, 400)}, raw={"format": "R10", "size": cam.sensor_resolution},
+                controls=controls, buffer_count=4))
+            raw = cam.camera_configuration()["raw"]
+            fmt, (w, h) = str(raw["format"]), raw["size"]
+            stream, convert, nbits = "raw", (lambda a: unpack_raw10(a, w, h, fmt)), 10
+            label = f"RAW {fmt} (linear, 10-bit)"
+        except Exception as exc:                      # noqa: BLE001
+            print(f"RAW stream unavailable ({type(exc).__name__}: {exc}); using the processed image")
+            cam.configure(cam.create_video_configuration(
+                main={"size": (1280, 720), "format": "RGB888"}, controls=controls, buffer_count=4))
+            w, h = 1280, 720
+            stream, convert, nbits = "main", (lambda a: cv2.cvtColor(a, cv2.COLOR_RGB2GRAY)), 8
+            label = "processed ISP image (8-bit, tone-curved)"
+        cam.start()
+        picam2, frame_w, frame_h, bits, pixel_format = cam, int(w), int(h), nbits, label
+        return stream, convert
     except Exception as exc:                          # noqa: BLE001 - reported to the UI
         camera_error = f"{type(exc).__name__}: {exc}"
-        picam2 = None
         print(f"Camera unavailable — {camera_error}")
-else:
-    camera_error = "picamera2 is not installed"
-    print("Camera unavailable — picamera2 is not installed")
+        return None
+
+
+def capture_loop(stream, convert):
+    global frame, frame_meta, frame_seq
+    while True:
+        try:
+            req = picam2.capture_request()
+            try:
+                img, md = convert(req.make_array(stream)), req.get_metadata()
+            finally:
+                req.release()
+            with _state_lock:
+                frame, frame_meta, frame_seq = img, md, frame_seq + 1
+        except Exception as exc:                      # noqa: BLE001
+            # Sleep before retrying: without this a persistent failure spins the CPU.
+            print(f"Frame error — {type(exc).__name__}: {exc}")
+            time.sleep(0.5)
+
+
+def saturation():
+    return (1 << bits) - 1
+
+
+def wavelength_axis(roi, n, coeffs):
+    pixels = np.linspace(roi["x1"], roi["x2"], n)
+    if coeffs:
+        return pixels, np.polyval(coeffs, pixels)
+    return pixels, np.linspace(FALLBACK_MIN_NM, FALLBACK_MAX_NM, n)
+
+
+def collect(n, roi, timeout_s):
+    """Average the ROI over n frames captured after the request arrived."""
+    with _state_lock:
+        last = frame_seq + 1                          # skip the frame already being exposed
+    spectra, peak, md = [], None, {}
+    deadline = time.time() + timeout_s
+    while len(spectra) < n:
+        with _state_lock:
+            img, seq, meta = frame, frame_seq, frame_meta
+        if img is None or seq <= last:
+            if time.time() > deadline:
+                return None, None, md
+            time.sleep(0.005)
+            continue
+        last, md = seq, meta
+        band = img[roi["y1"]:roi["y2"], roi["x1"]:roi["x2"]].astype(float)
+        spectra.append(band.mean(axis=0))
+        col_max = band.max(axis=0)
+        peak = col_max if peak is None else np.maximum(peak, col_max)
+    return np.mean(spectra, axis=0), int((peak >= saturation()).sum()), md
+
+
+load_settings()
+_camera = start_camera()
+if _camera:
+    load_settings()                                   # re-clamp the ROI to the real frame size
+    threading.Thread(target=capture_loop, args=_camera, daemon=True).start()
 
 
 @app.route("/")
@@ -108,33 +219,19 @@ def index():
 @app.route("/video_feed")
 def video_feed():
     def gen():
-        global latest_spectrum
+        last = -1
         while True:
-            if picam2 is None:
-                time.sleep(1.0)
+            with _state_lock:
+                img, seq = frame, frame_seq
+            if img is None or seq == last:
+                time.sleep(0.05)
                 continue
-            try:
-                frame = picam2.capture_array()
-                gray = cv2.cvtColor(frame, cv2.COLOR_RGB2GRAY) if frame.ndim == 3 else frame
-
-                with _state_lock:
-                    roi = dict(selection)             # one consistent snapshot
-                band = gray[roi["y1"]:roi["y2"], roi["x1"]:roi["x2"]]
-                if band.size:
-                    latest_spectrum = np.mean(band, axis=0).astype(int).tolist()
-
-                ok, buf = cv2.imencode(".jpg", gray, [cv2.IMWRITE_JPEG_QUALITY, 50])
-                if ok:
-                    yield (b"--frame\r\nContent-Type: image/jpeg\r\n\r\n"
-                           + buf.tobytes() + b"\r\n")
-                time.sleep(0.04)
-            except GeneratorExit:
-                break
-            except Exception as exc:                  # noqa: BLE001
-                # Sleep before retrying: without this a persistent failure spins
-                # the CPU at 100 % for as long as the page is open.
-                print(f"Frame error — {type(exc).__name__}: {exc}")
-                time.sleep(0.5)
+            last = seq
+            view = (img >> (bits - 8)).astype(np.uint8) if bits > 8 else img
+            ok, buf = cv2.imencode(".jpg", view, [cv2.IMWRITE_JPEG_QUALITY, 50])
+            if ok:
+                yield (b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + buf.tobytes() + b"\r\n")
+            time.sleep(0.1)
 
     return Response(gen(), mimetype="multipart/x-mixed-replace; boundary=frame")
 
@@ -152,40 +249,132 @@ def get_spectrum():
         with _state_lock:
             changed = new_roi != selection
             selection = new_roi
+            if changed:
+                refs.clear()                          # a dark or blank of another ROI is meaningless
         # Only touch the SD card when the value actually changed. The browser
-        # posts its ROI five times a second; writing every time wears the card
-        # out for nothing.
+        # posts its ROI five times a second; writing every time wears the card out.
         if changed:
             save_json(ROI_FILE, new_roi)
 
-    spectrum = list(latest_spectrum)
     with _state_lock:
+        img, md = frame, frame_meta
         roi, coeffs = dict(selection), calibration_coeffs
+        dark_at = refs.get("dark", {}).get("at")
+        blank_at = refs.get("blank", {}).get("at")
 
+    spectrum = (img[roi["y1"]:roi["y2"], roi["x1"]:roi["x2"]].mean(axis=0)
+                if img is not None else np.array([]))
     n = len(spectrum)
-    pixels = np.linspace(roi["x1"], roi["x2"], n) if n else np.array([])
-    if coeffs and n:
-        wavelengths = np.polyval(coeffs, pixels).tolist()
-    else:
-        wavelengths = np.linspace(FALLBACK_MIN_NM, FALLBACK_MAX_NM, n).tolist() if n else []
+    pixels, wavelengths = wavelength_axis(roi, n, coeffs) if n else (np.array([]), np.array([]))
 
     return jsonify({
-        "wavelengths": wavelengths,
-        "intensities": spectrum,
+        "wavelengths": wavelengths.tolist(),
+        "intensities": np.round(spectrum, 2).tolist(),
         "pixels": pixels.tolist(),
         "is_calibrated": coeffs is not None,
         "coeffs": coeffs,
         "roi": roi,
+        "frame": [frame_w, frame_h],
+        "saturation": saturation(),
+        "pixel_format": pixel_format,
+        "exposure_us": md.get("ExposureTime"),
+        "gain": md.get("AnalogueGain"),
+        "dark_at": dark_at,
+        "blank_at": blank_at,
+        "response_model": response_model is not None,
         "camera_error": camera_error,
     })
+
+
+def same_settings(ref, roi, md):
+    def close(a, b):
+        return a is not None and b is not None and abs(a - b) <= 0.01 * max(abs(a), abs(b), 1e-9)
+    return (ref["roi"] == roi and close(ref["exposure_us"], md.get("ExposureTime"))
+            and close(ref["gain"], md.get("AnalogueGain")))
+
+
+@app.route("/measure", methods=["POST"])
+def measure():
+    """kind = dark | blank | sample. Dark and blank are stored on the Pi; a sample
+    comes back as a CSV with the settings of all three in its header."""
+    d = request.get_json(silent=True) or {}
+    kind = d.get("kind")
+    if kind not in ("dark", "blank", "sample"):
+        return jsonify({"status": "error", "message": "kind must be dark, blank or sample"}), 400
+    try:
+        n = int(d.get("frames", 20))
+    except (TypeError, ValueError):
+        n = 0
+    if not 1 <= n <= MAX_FRAMES:
+        return jsonify({"status": "error", "message": f"frames must be 1-{MAX_FRAMES}"}), 400
+    if picam2 is None:
+        return jsonify({"status": "error", "message": camera_error or "No camera"}), 503
+
+    with _state_lock:
+        roi, coeffs, model = dict(selection), calibration_coeffs, response_model
+    mean, n_sat, md = collect(n, roi, timeout_s=5 + 0.5 * n)
+    if mean is None:
+        return jsonify({"status": "error", "message": "the camera produced no frames"}), 503
+    info = {"at": datetime.now().isoformat(timespec="seconds"), "frames": n, "roi": roi,
+            "exposure_us": md.get("ExposureTime"), "gain": md.get("AnalogueGain"),
+            "saturated_columns": n_sat}
+
+    if kind in ("dark", "blank"):
+        with _state_lock:
+            refs[kind] = dict(info, values=mean)
+        return jsonify({"status": "success", "kind": kind, "at": info["at"],
+                        "max": float(mean.max()), "saturated_columns": n_sat})
+
+    with _state_lock:
+        blank, dark = refs.get("blank"), refs.get("dark")
+    if blank is None:
+        return jsonify({"status": "error", "message": "Take a blank first"}), 409
+    for name, ref in (("blank", blank), ("dark", dark)):
+        if ref is not None and not same_settings(ref, roi, md):
+            return jsonify({"status": "error", "message":
+                            f"The {name} was taken with another ROI, exposure or gain. Take it again."}), 409
+
+    absorb = sm.absorbance(mean, blank["values"], dark["values"] if dark else None)
+    pixels, wavelengths = wavelength_axis(roi, len(mean), coeffs)
+    corrected = sm.apply_response(wavelengths, absorb, model) if model else None
+    zeros = np.zeros_like(mean)
+
+    head = [
+        "# MonoSpectro absorbance",
+        f"# date: {info['at']}",
+        f"# frames_averaged: {n}",
+        f"# pixel_format: {pixel_format}",
+        f"# saturation_level: {saturation()}",
+        f"# exposure_us: {info['exposure_us']}",
+        f"# analogue_gain: {info['gain']}",
+        f"# roi: {roi['x1']},{roi['y1']},{roi['x2']},{roi['y2']}",
+        f"# wavelength_coeffs: {coeffs if coeffs else 'none (placeholder axis)'}",
+        f"# blank: {blank['at']}, {blank['frames']} frames",
+        f"# dark: {dark['at'] + ', ' + str(dark['frames']) + ' frames' if dark else 'none (not subtracted)'}",
+        f"# response_model: {json.dumps(model) if model else 'none'}",
+        f"# saturated_columns: sample {n_sat}, blank {blank['saturated_columns']}",
+        "Pixel,Wavelength_nm,I_sample,I_blank,I_dark,abs" + (",abs_corrected" if model else ""),
+    ]
+    dvals = dark["values"] if dark else zeros
+    rows = []
+    for k in range(len(mean)):
+        row = (f"{pixels[k]:.2f},{wavelengths[k]:.2f},{mean[k]:.3f},{blank['values'][k]:.3f},"
+               f"{dvals[k]:.3f},{absorb[k]:.4f}")
+        if model:
+            row += "," + ("" if np.isnan(corrected[k]) else f"{corrected[k]:.4f}")
+        rows.append(row)
+    stamp = info["at"].replace(":", "").replace("-", "").replace("T", "_")
+    return Response("\n".join(head + rows) + "\n", mimetype="text/csv",
+                    headers={"Content-Disposition": f'attachment; filename="abs_{stamp}.csv"',
+                             "X-Saturated-Columns": str(n_sat)})
 
 
 def store_fit(coeffs):
     """Reject a fit that puts the middle of the sensor somewhere impossible."""
     global calibration_coeffs
-    probe = float(np.polyval(coeffs, FRAME_W / 2))
+    probe = float(np.polyval(coeffs, frame_w / 2))
     if not np.isfinite(probe) or not (SANITY_MIN_NM <= probe <= SANITY_MAX_NM):
-        return False, f"unstable fit — pixel {FRAME_W // 2} maps to {probe:.0f} nm"
+        return False, f"unstable fit — pixel {frame_w // 2} maps to {probe:.0f} nm"
     with _state_lock:
         calibration_coeffs = list(coeffs)
     save_json(CAL_FILE, {"coeffs": list(coeffs)})
@@ -236,7 +425,7 @@ def calibrate_samples():
     for key in [k for k in files if k.startswith("diy_")]:
         idx = key.split("_", 1)[1]
         try:
-            df_diy = pd.read_csv(files[key])
+            df_diy = pd.read_csv(files[key], comment="#")
             smoothed = df_diy["abs"].rolling(window=31, center=True).mean()
             pixel = float(df_diy.loc[smoothed.idxmax(), "Pixel"])
 
@@ -280,13 +469,15 @@ def set_control():
     control, value = d.get("control"), d.get("value")
     try:
         if control == "exposure":
-            picam2.set_controls({"ExposureTime": int(value) * 1000})
+            picam2.set_controls({**manual(picam2), "ExposureTime": int(float(value) * 1000)})
         elif control == "gain":
-            picam2.set_controls({"AnalogueGain": float(value)})
+            picam2.set_controls({**manual(picam2), "AnalogueGain": float(value)})
         else:
             return jsonify({"status": "error", "message": f"Unknown control {control}"}), 400
     except Exception as exc:                          # noqa: BLE001
         return jsonify({"status": "error", "message": str(exc)}), 400
+    with _state_lock:
+        refs.clear()                                  # dark and blank belong to the old settings
     return jsonify({"status": "success"})
 
 

@@ -1,15 +1,15 @@
 'use strict';
 
 /* MonoSpectro — interface logic.
-   Browser-side state: current ROI, reference blank and half-marked calibration
-   points. None of this survives a page reload except the ROI, which lives on
-   the server. */
+   The dark, the blank and every measurement live on the Pi (see /measure), so
+   they survive a page reload. Only half-marked calibration points live here. */
 
-const FRAME_W = 1280, FRAME_H = 720;
 const POLL_MS = 200;
 
+let frameW = 1280, frameH = 800;   // replaced by the real frame size from /spectrum
 let currentW = [], currentI = [], currentP = [];
-let reference = null;              // { values, roiKey } from the last "Blank"
+let haveRefs = false;              // a dark or a blank is stored on the Pi
+let camInit = false;               // exposure/gain boxes filled from the camera once
 let roi = null;
 let pendingRoi = null;             // sent once, not on every poll
 let chart = null;
@@ -61,14 +61,14 @@ function initChart() {
         x: { ticks: { color: '#6b6b73', maxTicksLimit: 14, autoSkip: true },
              grid: { color: '#2c2c31' } },
         y: { ticks: { color: '#6b6b73' }, grid: { color: '#2c2c31' },
-             title: { display: true, text: 'Intensity (0–255)', color: '#6b6b73' } }
+             title: { display: true, text: 'Intensity', color: '#6b6b73' } }
       },
       onHover: (e, els) => {
         if (!els.length) return;
         const i = els[0].index;
         if (currentW[i] === undefined) return;
         $('readout').textContent =
-          `${currentW[i].toFixed(1)} nm   ·   ${currentI[i]}   ·   px ${currentP[i].toFixed(0)}`;
+          `${currentW[i].toFixed(1)} nm   ·   ${currentI[i].toFixed(1)}   ·   px ${currentP[i].toFixed(0)}`;
       },
       onClick: (e) => {
         if (!isCalMode) return;
@@ -118,6 +118,24 @@ function applyData(data) {
   currentW = data.wavelengths;
   currentI = data.intensities;
   currentP = data.pixels;
+  if (data.frame) [frameW, frameH] = data.frame;
+  chart.options.scales.y.title.text = `Intensity (0–${data.saturation}, saturates at the top)`;
+
+  // Show what the camera is really using, and start the boxes from it once.
+  if (data.exposure_us) {
+    const ms = data.exposure_us / 1000, gain = data.gain;
+    $('camApplied').textContent = `Camera: ${ms.toFixed(1)} ms · ${gain.toFixed(2)}× · ${data.pixel_format}`;
+    if (!camInit) {
+      $('expNum').value = $('expRange').value = Math.round(ms);
+      $('gainNum').value = $('gainRange').value = (Math.round(gain * 2) / 2).toFixed(1);
+      camInit = true;
+    }
+  }
+  const t = (iso) => iso ? iso.slice(11, 19) : '—';
+  $('refStatus').textContent = `Dark ${t(data.dark_at)} · Blank ${t(data.blank_at)}`
+    + (data.response_model ? ' · corrected abs on' : '');
+  haveRefs = Boolean(data.dark_at || data.blank_at);
+  $('btnAbs').disabled = !data.blank_at;
 
   // Rebuilding the labels is expensive with ~1000 points. Only redo it when
   // the axis actually changes, not five times a second.
@@ -164,8 +182,8 @@ function formatEquation(coeffs) {
    looked like the measurement was reading the bottom of the frame when it
    was really reading the center. */
 function videoGeometry(img) {
-  const nw = img.naturalWidth || FRAME_W;
-  const nh = img.naturalHeight || FRAME_H;
+  const nw = img.naturalWidth || frameW;
+  const nh = img.naturalHeight || frameH;
   const cw = img.clientWidth, ch = img.clientHeight;
   if (!cw || !ch) return null;
   const scale = Math.min(cw / nw, ch / nh);
@@ -200,47 +218,58 @@ function updateROI() {
 
   const next = {
     x1: Math.max(0, Math.min(p1.x, p2.x)), y1: Math.max(0, Math.min(p1.y, p2.y)),
-    x2: Math.min(FRAME_W, Math.max(p1.x, p2.x)), y2: Math.min(FRAME_H, Math.max(p1.y, p2.y))
+    x2: Math.min(frameW, Math.max(p1.x, p2.x)), y2: Math.min(frameH, Math.max(p1.y, p2.y))
   };
   if (next.x2 - next.x1 < 2 || next.y2 - next.y1 < 2) {
     alert('The rectangle is too small.'); return;
   }
 
-  // Changing the ROI changes how many points the spectrum has: the previous
-  // blank is no longer comparable and has to be retaken.
-  if (reference && reference.roiKey !== roiKey(next)) {
-    reference = null;
-    $('btnAbs').disabled = true;
-    alert('You changed the ROI. Take a new blank before measuring.');
-  }
+  // The Pi drops the dark and the blank when the ROI changes: they no longer
+  // cover the same pixels.
+  if (haveRefs && roiKey(next) !== roiKey(roi) &&
+      !confirm('Changing the ROI discards the dark and the blank. Continue?')) return;
   pendingRoi = next;
 }
 
 /* -------------------------------------------------------------- blank & data */
-function takeRef() {
-  if (!currentI.length) { alert('No spectrum from the camera yet.'); return; }
-  reference = { values: currentI.slice(), roiKey: roiKey(roi) };
-  $('btnAbs').disabled = false;
-  $('readout').textContent = `Blank taken · ${reference.values.length} points`;
-}
-
-function saveAbs() {
-  if (!reference) { alert('Take a blank first.'); return; }
-  if (reference.values.length !== currentI.length) {
-    alert('The blank has a different length than the current spectrum. Take it again.');
-    return;
+/* Dark, blank and sample are all averaged over N frames on the Pi. The sample
+   comes back as a CSV whose header records every setting it was taken with. */
+async function measure(kind) {
+  const frames = Math.max(1, Math.min(200, parseInt($('framesNum').value, 10) || 20));
+  $('framesNum').value = frames;
+  const buttons = document.querySelectorAll('.measure-btn');
+  buttons.forEach((b) => (b.disabled = true));
+  $('readout').textContent = `Measuring ${kind} · ${frames} frames…`;
+  try {
+    const res = await fetch('/measure', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind, frames })
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      alert(`Could not take the ${kind}: ` + (err.message || res.status));
+      return;
+    }
+    if (kind === 'sample') {
+      const name = (res.headers.get('Content-Disposition') || '').match(/filename="(.+)"/);
+      const url = URL.createObjectURL(await res.blob());
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = name ? name[1] : 'abs.csv';
+      a.click();
+      URL.revokeObjectURL(url);
+      const sat = Number(res.headers.get('X-Saturated-Columns') || 0);
+      $('readout').textContent = 'Sample saved' + (sat ? ` · ${sat} saturated columns!` : '');
+    } else {
+      const d = await res.json();
+      $('readout').textContent = `${kind} taken · max ${d.max.toFixed(0)}`
+        + (d.saturated_columns ? ` · ${d.saturated_columns} saturated columns!` : '');
+    }
+  } catch (e) {
+    alert(`Could not take the ${kind}: the Pi did not answer.`);
+  } finally {
+    buttons.forEach((b) => (b.disabled = false));   // Save Abs is re-checked on the next poll
   }
-  const rows = ['Pixel,Wavelength_nm,abs'];
-  for (let i = 0; i < currentI.length; i++) {
-    const a = Math.log10(Math.max(reference.values[i], 1) / Math.max(currentI[i], 1));
-    rows.push(`${currentP[i].toFixed(2)},${currentW[i].toFixed(2)},${a.toFixed(4)}`);
-  }
-  const url = URL.createObjectURL(new Blob([rows.join('\n')], { type: 'text/csv' }));
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `abs_${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '')}.csv`;
-  a.click();
-  URL.revokeObjectURL(url);
 }
 
 /* --------------------------------------------------------------- calibration */
