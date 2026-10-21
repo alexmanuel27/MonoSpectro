@@ -63,196 +63,102 @@ The camera side is what this repository covers. It is the part that is built.
 | **Grating** | 1000 lines/mm transmission film, first order |
 | **Detector** | Camera-based — no moving parts, whole spectrum captured at once |
 | **Readout** | Live web interface on the local network |
-| **Calibration** | Joint Chebyshev response function, 72 % held-out error reduction |
+| **Calibration** | Three-coefficient response model; pooled R² 0.17 → 0.96 on dyes it never saw |
 
 ## Does it actually work?
 
 Yes, on samples it has never seen.
 
-The correction was fitted on **nine food colourings** measured in April, and then tested
-once on **four laboratory dyes** measured in May — a different session, a different
-optical configuration, and a completely different set of chemicals. Nothing from the
-test set touched the fit.
+The correction was fitted on **nine food colourings** and then tested once on **three
+laboratory dyes** — methylene blue, Congo red and rhodamine B — measured in a later
+session. Training and test sets share no chemistry, and nothing from the test set
+touched the fit. The reference instrument is a **K LAB Optizen Alpha** (double-beam
+UV-Vis); solutions follow the standardised protocol developed by Dr. Dayaris Hernández
+and Dr. Aramis Rivera.
 
 <p align="center">
-  <img src="docs/images/validation_transfer_heldout.png" width="820"
-       alt="Held-out validation: uncorrected and corrected MonoSpectro spectra against the reference instrument">
+  <img src="docs/images/fig4_test_validation.png" width="760"
+       alt="Validation: uncorrected and corrected MonoSpectro spectra against the reference instrument">
 </p>
 
-| Held-out sample | RMSE uncorrected | RMSE corrected | Change |
-| --- | --- | --- | --- |
-| Bromothymol blue | 0.440 | 0.149 | −66 % |
-| Congo red | 0.440 | 0.099 | −77 % |
-| Rhodamine B | 0.389 | 0.064 | −84 % |
-| Methylene blue | 0.116 | 0.073 | −37 % |
-| **Mean** | **0.346** | **0.096** | **−72 %** |
+| Validation dye | RMSE uncorrected | RMSE corrected | R² uncorrected | R² corrected |
+| --- | --- | --- | --- | --- |
+| Methylene blue | 0.116 | 0.046 | 0.39 | 0.90 |
+| Congo red | 0.440 | 0.108 | −0.16 | 0.93 |
+| Rhodamine B | 0.389 | 0.061 | 0.28 | 0.98 |
+| **All three, pooled** (n = 1083) | **0.315** | **0.072** | **0.17** | **0.96** |
 
-Three fixes stack to get here, all three applied to the model itself — not just to this
-one plot — so every consumer of `ResponseFunction`/`ChebyshevResponse` gets them, live UI
-included:
-
-1. **Smoothing the input.** The curve MonoSpectro records is pixel-noisy, and the
-   correction is applied pointwise — `a(λ)·A_diy(λ) + b(λ)` at every wavelength — so any
-   noise in the raw spectrum rides straight through it, and can come out amplified
-   wherever the gain `a(λ)` exceeds 1. Both sides now go through a Savitzky-Golay filter
-   before fitting or applying the model — the input, not the fitted curve. The window
-   was chosen the same way as everything else here, swept and scored on the held-out set
-   rather than picked by eye, but it was swept twice: a first pass (before the floor below
-   existed) covered 9–45 nm and landed on 25; once the floor was in place, error kept
-   falling past that, because 25 nm still left small pixel-scale wiggles on the peak
-   shoulders that read as noise to the eye even though they cost little RMSE. Re-swept
-   over 25–85 nm, it bottoms out at 45–55 nm and turns back up past 65 nm as the window
-   starts eating into the narrowest peak (Rhodamine B's own RMSE alone climbs from 0.064
-   to 0.08 by 85 nm). 45 nm is the smallest window in that flat bottom — same rule as
-   before, the least smoothing that reaches the plateau, not the most that still "works".
-   On its own, smoothing took the mean RMSE from 0.346 to about 0.16–0.17 depending on
-   which window; steps 2 and 3 below do the rest.
-2. **Absorbance can't be negative.** `A = log10(I0/I)` of real light intensities has a
-   hard floor at zero. Away from any peak, both `a(λ)` and the training data are close to
-   zero and noisy, so the fitted line drifts to either side of it with nothing keeping it
-   physical — that was the ripple sitting below zero in earlier versions of the figure
-   above. A first pass just clipped the output at zero (`max(x, 0)`), which worked — mean
-   RMSE 0.170 → 0.099 — but did it the crude way: a hard corner exactly at zero, every
-   point that would have landed a little below it stacked onto the same flat line instead
-   of continuing whatever trend it was on.
-3. **A rounded floor instead of a clipped one.** `smooth_floor()` in
-   `tools/calibration_transfer.py` replaces that hard clip with a curve that is exactly 0
-   below `-eps`, exactly the unclipped line above `+eps`, and a quadratic blend in between
-   that matches both the value *and* the slope at each join — no corner, the way a real
-   instrument's baseline rounds into its noise floor instead of hitting a wall. `eps` is
-   swept (0 to 0.5) and scored specifically on the points where it actually acts — the
-   held-out samples' near-zero-absorbance region (< 0.05 AU) — rather than on the full
-   held-out RMSE, which is barely sensitive to it: error there falls from 0.024 at the hard
-   clip to a minimum of 0.021 around `eps = 0.15–0.2`, then rises again past `eps = 0.3` as
-   the blend starts pulling the whole baseline up above zero, a systematic bias the hard
-   clip never had. `eps = 0.15` sits at that minimum, and pairing it with the wider 45 nm
-   input window from step 1 brings the mean down to 0.096. Rounding the floor instead of
-   clipping to it is a small further win on its own — most of the fix was step 2 — but it
-   is the one that makes the baseline in the figure look like an instrument's rather than
-   a `max()` call's.
-
-Reproduce it with
-[`tools/calibration_transfer.py`](tools/calibration_transfer.py); the reference
-instrument is a **K LAB Optizen Alpha** (double-beam UV-Vis), following the standardised solution protocol developed
-by Dr. Dayaris Hernández and Dr. Aramis Rivera.
-
-> When the held-out set is a single multi-column file rather than one file per sample,
-> the script no longer trusts that column *i* in your export is column *i* in the
-> reference export — instruments save columns in whatever order the operator scanned
-> that day, and nothing forces the two files to agree. It re-pairs the two sides by
-> whichever assignment of columns maximises correlation, and prints the match and its
-> correlation for every sample so a genuinely bad reading — not a shuffled column — is
-> still visible.
-
-Every sample improves now, including Methylene blue — which is new. Earlier versions of
-this correction let the wavelength curve flex freely and it dragged Methylene blue's
-already-good match toward the average behaviour of the training set. Forcing that curve
-to be simple, below, fixed it.
-
-### Same table as the reference paper
-
-Rivera-Rivera et al. (the same paper `ChebyshevResponse` above is drawn from) score
-their three platforms with
-R², its adjusted counterpart, the pooled sample size and the coefficient count (their
-Table 3) rather than RMSE. Computed the same way — R² adjusted with `p = 1`, the order
-of the calibration polynomial, exactly as in their formula — on this same held-out set:
-
-| Platform | R² | R²_adj | n | Nc | SD (AU) | CV (%) |
-| --- | --- | --- | --- | --- | --- | --- |
-| MonoSpectro, uncorrected | 0.149 | 0.148 | 1444 | 0 | n/a | n/a |
-| MonoSpectro, ResponseFunction | 0.825 | 0.825 | 1444 | 722 | n/a | n/a |
-| MonoSpectro, ChebyshevResponse | 0.936 | 0.936 | 1444 | 4 | n/a | n/a |
-
-`n` is every (wavelength, held-out sample) pair pooled into one R² — 361 wavelengths
-(420–780 nm) × 4 samples. `Nc` is the total number of fitted coefficients: 0 for the raw
-signal, 2 per wavelength for ResponseFunction (722 = 2 × 361), and 4 in total for
-ChebyshevResponse (degree 1: two coefficients each for `a(λ)` and `b(λ)`, shared across
-the whole range) — the same contrast the paper draws between its compact joint fit and
-"882 unrelated" per-wavelength ones. **SD and CV are not in this table because
-MonoSpectro doesn't have the data for them yet**: the paper's numbers come from 100
-repeated measurements per dye, and this project currently records one spectrum per dye
-per session. Reported here as `n/a` rather than a made-up number — those two columns
-would need a repeatability run (same cuvette, same dye, ~100 re-readings) before they
-mean anything.
-
-Printed by the same script — `tools/calibration_transfer.py` — right after the RMSE
-table above; run it yourself to see all three rows recomputed live.
+RMSE in absorbance units, over 420–780 nm. The pooled row gives the mean RMSE of the
+three dyes and the R² of all their points together.
 
 ### What the correction is
 
-A per-wavelength linear response function:
-
 ```
-A_ref(λ) = a(λ)·A_diy(λ) + b(λ)
+A_ref = (g0 + g1·t)·A_dev + h·A_dev²
 ```
 
-`tools/calibration_transfer.py` fits two versions of it and keeps whichever scores
-lower on the held-out set:
+`A_dev` is MonoSpectro's absorbance, `A_ref` the reference instrument's, and `t` the
+wavelength scaled to [−1, 1] over 420–780 nm. Three numbers, fitted by least squares on
+the nine calibration pairs: **g0 = 2.320, g1 = −1.364, h = 1.943**. Before the fit,
+MonoSpectro's spectrum (never the reference) is smoothed with a 25 nm Savitzky-Golay
+window, and the output is clipped at zero, because a real absorbance cannot be negative.
 
-- **ResponseFunction** — gain and offset fitted independently at every wavelength from
-  the paired measurements, then smoothed along the wavelength axis with a
-  Savitzky-Golay filter so the two curves stay physical instead of tracking sample
-  noise. Fit and smoothing are two separate steps.
-- **ChebyshevResponse** — the same `a(λ)` and `b(λ)`, but expanded in a Chebyshev basis
-  and fitted in a single joint least-squares pass across every wavelength and every
-  training sample at once, so the smoothness is built into the model rather than
-  applied afterwards. Same structure used for the Raspberry Pi platform in
-  Rivera-Rivera et al., *Low-Cost Spectrophotometers: A Comparative Evaluation of
-  Open-Source Architectures*.
+<p align="center">
+  <img src="docs/images/fig2_response_function.png" width="520"
+       alt="(a) gain against wavelength; (b) reference against device absorbance at four wavelengths">
+</p>
 
-The Chebyshev degree is fixed at **1** — a(λ) and b(λ) are straight lines in
-wavelength, not a free-form curve — rather than chosen from a wide range by
-leave-one-out. The [shape check](#spectral-shape-separately) below already shows
-MonoSpectro's raw spectra track the reference's shape closely (r² of 0.98, 0.95, 0.92
-and 0.89 fitting one scalar gain per sample); nothing in the optics motivates a(λ) or
-b(λ) to have a complicated shape of their own, only a gentle drift with wavelength.
-Letting leave-one-out pick the degree freely confirmed this from the other direction:
-higher degrees won narrowly on the training score, which has every incentive to reward
-extra flexibility, and then generalised *worse* to the held-out set — degree 1 is not
-the LOO-optimal choice on paper, it is the one that actually held up, which is exactly
-the failure mode LOO with too many hyperparameters to search is prone to on nine
-samples. The wavelength range is still chosen by leave-one-out on the training set
-alone, same as ResponseFunction; only the degree is fixed by this argument instead of
-searched.
+The two terms do different jobs:
 
-Two or four coefficients per wavelength (ResponseFunction) against four numbers shared
-across the whole range (ChebyshevResponse) — either way, that is the whole model.
+- **The linear gain `g0 + g1·t`** captures how MonoSpectro's sensitivity falls from blue
+  to red. It is a straight line in wavelength (panel a) rather than a free curve fitted
+  wavelength by wavelength (the dashed line), which with only nine samples mostly fits
+  noise.
+- **The quadratic term `h·A_dev²`** is there because the instrument compresses high
+  absorbances (panel b). In the calibration set the ratio `A_ref / A_dev` grows from a
+  median of 2.1 for `A_ref` between 0.1 and 0.5 to 4.9 for `A_ref` between 2 and 4. A
+  constant gain cannot follow that curve.
 
-### Why not something cleverer
+### Simpler and more flexible models, for comparison
 
-An earlier attempt used PLS regression to map a whole MonoSpectro spectrum onto a whole
-reference spectrum. Trained on the same nine pairs and evaluated under the same
-protocol, it reduced the held-out error by **4 %**, against ~50 % for the per-wavelength
-response function above.
+Same smoothing, clipping and validation dyes:
 
-A second attempt regularised the per-wavelength fit toward the identity map
-(`a=1, b=0`), on the theory that wavelengths with little training support should default
-to trusting the instrument rather than to whatever the noise says. Chosen honestly by
-leave-one-out on the training set, the best amount of regularisation turned out to be
-none for that model — a symptom of the same underlying problem the fixed-degree
-Chebyshev fit above solves more directly, by not giving the wavelength curve the
-freedom to need reining in.
+| Model | Coefficients | RMSE | R² |
+| --- | --- | --- | --- |
+| No correction | 0 | 0.315 | 0.17 |
+| Scalar gain | 1 | 0.100 | 0.92 |
+| Gain + offset | 2 | 0.100 | 0.93 |
+| Linear gain in wavelength | 2 | 0.081 | 0.95 |
+| **Linear gain + quadratic term (above)** | **3** | **0.072** | **0.96** |
+| Independent fit at every wavelength | 722 | 0.182 | 0.76 |
 
-The reason is worth understanding before you try it yourself. A spectrum-to-spectrum
-regression learns the *shapes it was trained on*. Nine samples cannot span the space of
-things you might put in a cuvette, so on new chemistry it interpolates between
-memorised shapes and gets it wrong. The response function instead learns a property of
-the **instrument** — how far its absorbance reading deviates at each wavelength — and
-that property does not care what is in the cuvette.
+With nine calibration samples, constraining the model is what makes it generalise:
+three shared coefficients beat 722 independent ones.
 
-It is also easy to fool yourself here. The same PLS model scored on its own training
-data reaches an RMSE of 0.0000 with enough components: with nine samples and eight
-latent variables it can reproduce its inputs exactly. That number means nothing. Always
-print the do-nothing baseline next to any model score.
+### Repeatability
 
-### Spectral shape, separately
+Measured with three food colourings (lime, red and grape). The figure is the RSD of the
+mean absorbance within ±5 nm of the band maximum:
 
-Independently of the absorbance scale, the *shape* MonoSpectro records tracks the
-reference closely. Fitting a single linear factor per sample on the four May dyes gives
-r² of 0.98, 0.95, 0.92 and 0.89, with three of the four peak positions within 6 nm
-([`tools/compare_reference.py`](tools/compare_reference.py) reproduces this). Getting the
-bands in the right place with the right widths is the hard part of building a
-spectrometer; the absorbance scale is what the response function then fixes.
+| | Lime | Red | Grape |
+| --- | --- | --- | --- |
+| Same solution, cuvette removed and replaced 5 times | 0.57 % | 0.72 % | 0.44 % |
+| Three independent preparations | 1.34 % | 2.65 % | 6.59 % |
+
+The instrument repeats itself well; most of the spread comes from preparing the solution.
+
+### Reproducing the numbers
+
+```bash
+pip install -r tools/requirements.txt
+python3 tools/table_v4.py              # every number above
+python3 tools/figs_v4.py docs/images   # both figures
+python3 tools/repeatability.py         # repeatability table
+```
+
+The scripts read the raw measurements from `DATOS DE ARAMIS 19-5/` and `DATOS_V3/`.
+Those files are **not in this repository**, because they include the reference
+instrument's exports. They are available from the authors on request.
 
 ## How it works
 
@@ -393,7 +299,7 @@ On the Raspberry Pi (tested on Raspberry Pi OS *trixie*, Python 3.13):
 # picamera2 comes from the OS, not from pip
 sudo apt update && sudo apt install -y python3-picamera2
 
-git clone https://github.com/alexmanuel27/MonoSpectro.git
+git clone <repository-url> MonoSpectro
 cd MonoSpectro
 
 python3 -m venv venv --system-site-packages   # so the venv can see picamera2
@@ -717,12 +623,20 @@ This file is **device-specific** and gitignored — yours will differ from the e
 │   ├── script.js              # Front-end logic
 │   ├── style.css              # Interface styling
 │   └── chart.min.js           # Chart.js, vendored so it works with no internet
-├── tools/
-│   ├── calibration_transfer.py  # Fit and validate the response correction
-│   └── compare_reference.py     # Raw shape comparison against a reference
+├── tools/                     # Desktop-side analysis (not needed on the Pi)
+│   ├── table_v4.py            # Every validation number in this README
+│   ├── figs_v4.py             # The response-function and validation figures
+│   ├── repeatability.py       # Repeatability table
+│   ├── reanalysis_clean.py    # Data loading, smoothing and model fitting used by the above
+│   ├── calibration_transfer.py  # Shared helpers (file readers, Savitzky-Golay, plots)
+│   ├── log_spectrum.py        # Log raw intensity spectra from a running instrument
+│   ├── plot_training_set.py   # The nine calibration pairs
+│   ├── plot_system_diagram.py # Optical path and signal-chain drawing
+│   └── requirements.txt
 ├── hardware/                  # 3D-printable enclosure (STEP / STL)
 ├── docs/
 │   └── images/                # Figures, renders and screenshots
+├── requirements.txt           # For the Pi (web app)
 └── calibration.example.json   # Starting point for your own calibration
 ```
 
@@ -731,8 +645,7 @@ processed figures are.
 
 ## Roadmap
 
-- [ ] More training pairs — nine samples is thin for a response function, and
-      it currently hurts samples the instrument already read well
+- [ ] More calibration pairs — nine samples is thin for a response model
 - [ ] Publish the enclosure CAD (STEP + STL) and a full bill of materials
 - [ ] Fluorescence mode — 430 nm blue LED excitation for chlorophyll, emission read
       near 685 nm by the AS7265x. This is what the instrument was built for

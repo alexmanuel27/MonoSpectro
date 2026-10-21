@@ -116,3 +116,6 @@ _pi_actual/
 
 # Medidas nuevas de la revisión V3 (datos crudos, no se publican aquí)
 DATOS_V3/
+
+# Local working material, never published (old analysis versions, exploratory tests)
+_local/
