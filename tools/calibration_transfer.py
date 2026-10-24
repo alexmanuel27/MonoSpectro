@@ -431,9 +431,9 @@ def plot_validation(grid, names, raw, fixed, ref, outfile, mean_before, mean_aft
         ax.plot(grid, y, color=C_REF, linewidth=F["lw"][0], linestyle=F["dash"],
                 label="Reference instrument")
         ax.plot(grid, r, color=C_RAW, linewidth=F["lw"][1], alpha=0.85,
-                label="MonoSpectro, uncorrected")
+                label="SpecToGo, uncorrected")
         ax.plot(grid, f, color=C_FIX, linewidth=F["lw"][2],
-                label="MonoSpectro, corrected")
+                label="SpecToGo, corrected")
         ax.set_title(nm, fontsize=F["title"], color=INK, loc="left",
                      pad=3 if column else 6)
         right = grid[np.argmax(y)] > grid.mean()   # keep the note clear of the band
