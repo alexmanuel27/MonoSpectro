@@ -477,12 +477,15 @@ AUTO_MARGIN_ROWS = 60      # how far above/below the ROI to look for the streak
 
 
 def grab(exp_us, gain, timeout_s=4.0):
-    """Apply exposure/gain and return the second frame whose metadata confirms them,
-    so the image was exposed entirely with the new settings."""
+    """Apply exposure/gain and return a frame exposed entirely with the settings the
+    camera reports. The camera may round or clip what we ask for, so accept either the
+    requested values or values that have stopped changing for a few frames."""
     picam2.set_controls({**manual(picam2), "ExposureTime": int(exp_us), "AnalogueGain": float(gain)})
     with _state_lock:
         last = frame_seq
-    good, deadline = 0, time.time() + timeout_s + 10 * exp_us / 1e6
+    good = stable = 0
+    prev, img, md = None, None, {}
+    deadline = time.time() + timeout_s + 15 * exp_us / 1e6
     while time.time() < deadline:
         with _state_lock:
             img, seq, md = frame, frame_seq, frame_meta
@@ -493,9 +496,13 @@ def grab(exp_us, gain, timeout_s=4.0):
         e, g = md.get("ExposureTime"), md.get("AnalogueGain")
         if e and g and abs(e - exp_us) <= 0.03 * exp_us + 50 and abs(g - gain) <= 0.04 * gain:
             good += 1
-            if good >= 2:
-                return img, md
-    return None, md
+        stable = stable + 1 if (e, g) == prev else 0
+        prev = (e, g)
+        if good >= 2 or stable >= 4:
+            return img, md
+    print(f"auto_adjust: asked {exp_us:.0f} us x{gain:.2f}, camera reports "
+          f"{md.get('ExposureTime')} us x{md.get('AnalogueGain')}")
+    return img, md
 
 
 def fit_rows(profile, y0):
@@ -530,7 +537,9 @@ def auto_adjust():
     for _ in range(12):
         img, md = grab(exp, gain)
         if img is None:
-            return jsonify({"status": "error", "message": "the camera did not apply the settings"}), 503
+            return jsonify({"status": "error", "message": "the camera produced no frames"}), 503
+        exp = float(md.get("ExposureTime") or exp)        # work from what was really applied
+        gain = float(md.get("AnalogueGain") or gain)
         black = float(np.percentile(img, 5))          # most of the frame is dark
         win = img[y0:y1, roi["x1"]:roi["x2"]]
         peak = float(np.percentile(win, 99.9))        # ignores a stray hot pixel
