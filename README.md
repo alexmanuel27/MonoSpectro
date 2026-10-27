@@ -448,7 +448,13 @@ changing any of them discards both, and *Save Abs* refuses (409) if they no long
 5. **Dark.** Block the light (lamp off or a cap over the slit) and press it.
    Optional but recommended — it removes the sensor's offset and stray light.
 6. **Blank.** With the solvent-only cuvette in place, press it. *Save Abs* unlocks.
-7. **Save Abs.** Swap in the sample and press it. Your browser downloads a CSV.
+7. **Save Abs.** Swap in the sample and press it. Your browser downloads a CSV and a
+   floating window plots absorbance and transmittance (drag it by its title bar, resize
+   it from the corner).
+
+Dark and Blank also download their own CSV (`dark_<date>_<time>.csv`,
+`blank_<date>_<time>.csv`) with the same `#` header, so every spectrum behind an
+absorbance is on your computer.
 
 Absorbance is computed on the Pi, per point (`spectro_math.absorbance`):
 
@@ -645,8 +651,8 @@ Exported spectra start with `#` metadata lines, then the data:
 # dark: 2026-10-21T10:41:31, 20 frames
 # response_model: none
 # saturated_columns: sample 0, blank 0
-Pixel,Wavelength_nm,I_sample,I_blank,I_dark,abs
-100.00,401.23,812.4,845.1,31.2,0.0177
+Pixel,Wavelength_nm,I_sample,I_blank,I_dark,abs,T_percent
+100.00,401.23,812.4,845.1,31.2,0.0177,96.006
 ```
 
 An `abs_corrected` column is added when `response.json` is loaded. Read it with

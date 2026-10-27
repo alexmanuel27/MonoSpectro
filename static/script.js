@@ -250,27 +250,80 @@ async function measure(kind) {
       alert(`Could not take the ${kind}: ` + (err.message || res.status));
       return;
     }
-    if (kind === 'sample') {
-      const name = (res.headers.get('Content-Disposition') || '').match(/filename="(.+)"/);
-      const url = URL.createObjectURL(await res.blob());
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = name ? name[1] : 'abs.csv';
-      a.click();
-      URL.revokeObjectURL(url);
-      const sat = Number(res.headers.get('X-Saturated-Columns') || 0);
-      $('readout').textContent = 'Sample saved' + (sat ? ` · ${sat} saturated columns!` : '');
-    } else {
-      const d = await res.json();
-      $('readout').textContent = `${kind} taken · max ${d.max.toFixed(0)}`
-        + (d.saturated_columns ? ` · ${d.saturated_columns} saturated columns!` : '');
-    }
+    const name = (res.headers.get('Content-Disposition') || '').match(/filename="(.+)"/);
+    const text = await res.text();
+    const url = URL.createObjectURL(new Blob([text], { type: 'text/csv' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = name ? name[1] : `${kind}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    const sat = Number(res.headers.get('X-Saturated-Columns') || 0);
+    $('readout').textContent = `${kind} saved · max ${res.headers.get('X-Max')}`
+      + (sat ? ` · ${sat} saturated columns!` : '');
+    if (kind === 'sample') showResult(text, name ? name[1] : '');
   } catch (e) {
     alert(`Could not take the ${kind}: the Pi did not answer.`);
   } finally {
     buttons.forEach((b) => (b.disabled = false));   // Save Abs is re-checked on the next poll
   }
 }
+
+/* ------------------------------------------------- floating result window */
+let resultChart = null;
+
+function showResult(csv, title) {
+  const lines = csv.split('\n').filter((l) => l && !l.startsWith('#'));
+  const cols = lines[0].split(',');
+  const col = (n) => cols.indexOf(n);
+  const rows = lines.slice(1).map((l) => l.split(','));
+  const pts = (c, f = Number) => rows.map((r) => ({ x: Number(r[col('Wavelength_nm')]),
+                                                     y: r[c] === '' ? null : f(r[c]) }));
+  const sets = [
+    { label: 'Absorbance', data: pts(col('abs')), borderColor: '#1baf7a', yAxisID: 'yA' },
+    { label: 'Transmittance %', data: pts(col('T_percent')), borderColor: '#2a78d6', yAxisID: 'yT' }
+  ];
+  if (col('abs_corrected') >= 0) {
+    sets.push({ label: 'Abs corrected', data: pts(col('abs_corrected')), borderColor: '#db2777',
+                yAxisID: 'yA' });
+  }
+  sets.forEach((d) => Object.assign(d, { borderWidth: 1.5, pointRadius: 0, fill: false }));
+  $('resultTitle').textContent = title || 'Result';
+  $('resultWin').hidden = false;
+  if (resultChart) resultChart.destroy();
+  const axis = (text, color, pos) => ({ position: pos, ticks: { color }, grid: { color: '#2c2c31',
+    drawOnChartArea: pos === 'left' }, title: { display: true, text, color } });
+  resultChart = new Chart($('resultChart').getContext('2d'), {
+    type: 'line', data: { datasets: sets },
+    options: {
+      responsive: true, maintainAspectRatio: false, animation: false, parsing: false,
+      interaction: { mode: 'index', intersect: false },
+      plugins: { legend: { labels: { color: '#a1a1a8', boxWidth: 12 } } },
+      scales: {
+        x: { type: 'linear', ticks: { color: '#6b6b73' }, grid: { color: '#2c2c31' },
+             title: { display: true, text: 'Wavelength (nm)', color: '#6b6b73' } },
+        yA: axis('Absorbance', '#1baf7a', 'left'),
+        yT: axis('T (%)', '#2a78d6', 'right')
+      }
+    }
+  });
+}
+
+(function dragResult() {
+  const win = $('resultWin'), bar = $('resultBar');
+  let dx = 0, dy = 0, drag = false;
+  bar.addEventListener('pointerdown', (e) => {
+    if (e.target.tagName === 'BUTTON') return;
+    drag = true; dx = e.clientX - win.offsetLeft; dy = e.clientY - win.offsetTop;
+    bar.setPointerCapture(e.pointerId);
+  });
+  bar.addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    win.style.left = Math.max(0, Math.min(innerWidth - 80, e.clientX - dx)) + 'px';
+    win.style.top = Math.max(0, Math.min(innerHeight - 40, e.clientY - dy)) + 'px';
+  });
+  bar.addEventListener('pointerup', () => (drag = false));
+})();
 
 /* --------------------------------------------------------------- calibration */
 function toggleCalMode() {

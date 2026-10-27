@@ -319,11 +319,25 @@ def measure():
             "exposure_us": md.get("ExposureTime"), "gain": md.get("AnalogueGain"),
             "saturated_columns": n_sat}
 
+    pixels, wavelengths = wavelength_axis(roi, len(mean), coeffs)
+    head = [
+        f"# MonoSpectro {kind}",
+        f"# date: {info['at']}",
+        f"# frames_averaged: {n}",
+        f"# pixel_format: {pixel_format}",
+        f"# saturation_level: {saturation()}",
+        f"# exposure_us: {info['exposure_us']}",
+        f"# analogue_gain: {info['gain']}",
+        f"# roi: {roi['x1']},{roi['y1']},{roi['x2']},{roi['y2']}",
+        f"# wavelength_coeffs: {coeffs if coeffs else 'none (placeholder axis)'}",
+    ]
+
     if kind in ("dark", "blank"):
         with _state_lock:
             refs[kind] = dict(info, values=mean)
-        return jsonify({"status": "success", "kind": kind, "at": info["at"],
-                        "max": float(mean.max()), "saturated_columns": n_sat})
+        head += [f"# saturated_columns: {n_sat}", f"Pixel,Wavelength_nm,I_{kind}"]
+        rows = [f"{pixels[k]:.2f},{wavelengths[k]:.2f},{mean[k]:.3f}" for k in range(len(mean))]
+        return csv_response(kind, info["at"], head + rows, n_sat, mean.max())
 
     with _state_lock:
         blank, dark = refs.get("blank"), refs.get("dark")
@@ -335,38 +349,33 @@ def measure():
                             f"The {name} was taken with another ROI, exposure or gain. Take it again."}), 409
 
     absorb = sm.absorbance(mean, blank["values"], dark["values"] if dark else None)
-    pixels, wavelengths = wavelength_axis(roi, len(mean), coeffs)
     corrected = sm.apply_response(wavelengths, absorb, model) if model else None
     zeros = np.zeros_like(mean)
 
-    head = [
-        "# MonoSpectro absorbance",
-        f"# date: {info['at']}",
-        f"# frames_averaged: {n}",
-        f"# pixel_format: {pixel_format}",
-        f"# saturation_level: {saturation()}",
-        f"# exposure_us: {info['exposure_us']}",
-        f"# analogue_gain: {info['gain']}",
-        f"# roi: {roi['x1']},{roi['y1']},{roi['x2']},{roi['y2']}",
-        f"# wavelength_coeffs: {coeffs if coeffs else 'none (placeholder axis)'}",
+    head[0] = "# MonoSpectro absorbance"
+    head += [
         f"# blank: {blank['at']}, {blank['frames']} frames",
         f"# dark: {dark['at'] + ', ' + str(dark['frames']) + ' frames' if dark else 'none (not subtracted)'}",
         f"# response_model: {json.dumps(model) if model else 'none'}",
         f"# saturated_columns: sample {n_sat}, blank {blank['saturated_columns']}",
-        "Pixel,Wavelength_nm,I_sample,I_blank,I_dark,abs" + (",abs_corrected" if model else ""),
+        "Pixel,Wavelength_nm,I_sample,I_blank,I_dark,abs,T_percent" + (",abs_corrected" if model else ""),
     ]
     dvals = dark["values"] if dark else zeros
     rows = []
     for k in range(len(mean)):
         row = (f"{pixels[k]:.2f},{wavelengths[k]:.2f},{mean[k]:.3f},{blank['values'][k]:.3f},"
-               f"{dvals[k]:.3f},{absorb[k]:.4f}")
+               f"{dvals[k]:.3f},{absorb[k]:.4f},{100 * 10 ** -absorb[k]:.3f}")
         if model:
             row += "," + ("" if np.isnan(corrected[k]) else f"{corrected[k]:.4f}")
         rows.append(row)
-    stamp = info["at"].replace(":", "").replace("-", "").replace("T", "_")
-    return Response("\n".join(head + rows) + "\n", mimetype="text/csv",
-                    headers={"Content-Disposition": f'attachment; filename="abs_{stamp}.csv"',
-                             "X-Saturated-Columns": str(n_sat)})
+    return csv_response("abs", info["at"], head + rows, n_sat, mean.max())
+
+
+def csv_response(prefix, at, lines, n_sat, peak):
+    stamp = at.replace(":", "").replace("-", "").replace("T", "_")
+    return Response("\n".join(lines) + "\n", mimetype="text/csv",
+                    headers={"Content-Disposition": f'attachment; filename="{prefix}_{stamp}.csv"',
+                             "X-Saturated-Columns": str(n_sat), "X-Max": f"{peak:.0f}"})
 
 
 def store_fit(coeffs):

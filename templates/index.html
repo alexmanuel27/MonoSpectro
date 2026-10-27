@@ -27,7 +27,7 @@
     <div class="roi-fields">
       <label>Frames <input type="number" id="framesNum" min="1" max="200" value="20"></label>
     </div>
-    <button onclick="measure('dark')" class="btn btn-grey measure-btn" title="Cover the light first">Dark</button>
+    <button onclick="measure('dark')" class="btn btn-grey measure-btn" title="Cover the light first. Downloads the dark CSV">Dark</button>
     <button onclick="measure('blank')" class="btn btn-grey measure-btn">Blank</button>
     <button id="btnAbs" onclick="measure('sample')" class="btn btn-green measure-btn" disabled>Save Abs</button>
     <button id="calBtn" onclick="toggleCalMode()" class="btn btn-pink">Calibrate on chart</button>
@@ -114,6 +114,14 @@
       <button onclick="closeModals()" class="btn btn-ghost">Close</button>
     </div>
   </div>
+</div>
+
+<div id="resultWin" class="float-win" hidden>
+  <div id="resultBar" class="float-bar">
+    <span id="resultTitle">Result</span>
+    <button onclick="$('resultWin').hidden = true" class="btn btn-ghost" aria-label="Close">×</button>
+  </div>
+  <div class="float-body"><canvas id="resultChart"></canvas></div>
 </div>
 
 <script src="/static/script.js"></script>
