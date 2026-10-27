@@ -440,8 +440,11 @@ sample will be measured in — same exposure, same gain, same ROI. The app enfor
 changing any of them discards both, and *Save Abs* refuses (409) if they no longer match.
 
 1. **Warm up the lamp** for 10–15 minutes; a halogen drifts while it heats.
-2. **Frame it.** Put the blank in the beam, set the ROI over the streak, adjust exposure
-   and gain until the brightest point sits just under 1023.
+2. **Frame it.** Put the blank in the beam, set the ROI roughly over the streak and press
+   **Auto**. It sets the gain as low as the light allows (1× if it can), finds the exposure
+   that puts the brightest *pixel* at 85 % of full scale — the chart shows the ROI mean,
+   which hides a clipped core — and fits the ROI rows to the streak (half-maximum width).
+   It discards dark and blank. Or set exposure and gain by hand.
 3. **Calibrate the wavelength axis**, if you have not already (both methods are below).
 4. **Frames.** Choose how many frames each measurement averages (default 20). Noise
    falls roughly as 1/√N.
@@ -609,6 +612,7 @@ Useful if you want to script the instrument instead of clicking it.
 | GET | `/` | — | the interface |
 | GET | `/video_feed` | — | MJPEG stream, grayscale, JPEG quality 70 |
 | POST | `/spectrum` | `{"selection": {x1,y1,x2,y2}}`, optional | `{wavelengths, intensities, pixels, is_calibrated, coeffs, roi, camera_error, saturation, pixel_format, exposure_us, gain, dark_at, blank_at, response_model}` |
+| POST | `/auto_adjust` | — | `{converged, message, exposure_us, gain, peak, black, roi}`; 422 if there is not enough light |
 | POST | `/measure` | `{"kind": "dark"\|"blank"\|"sample", "frames": n}` | dark/blank: JSON status; sample: the CSV (409 without a blank or if settings changed) |
 | POST | `/calibrate_manual` | `{"points": [{pixel, wavelength}, …]}` | `{"status", "coeffs", "degree"}` |
 | POST | `/calibrate_samples` | multipart: `diy_0`, `com_0`, `diy_1`, … | `{"status", "count", "degree", "coeffs", "skipped"}` |

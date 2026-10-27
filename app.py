@@ -470,6 +470,106 @@ def calibrate_samples():
                     "degree": degree, "coeffs": coeffs, "skipped": skipped})
 
 
+# ---------------------------------------------------------------- auto adjust
+AUTO_TARGET = 0.85        # brightest pixel at 85 % of the range above black
+AUTO_MAX_EXP_US = 190_000  # just under the 200 ms frame-duration limit
+AUTO_MARGIN_ROWS = 60      # how far above/below the ROI to look for the streak
+
+
+def grab(exp_us, gain, timeout_s=4.0):
+    """Apply exposure/gain and return the second frame whose metadata confirms them,
+    so the image was exposed entirely with the new settings."""
+    picam2.set_controls({**manual(picam2), "ExposureTime": int(exp_us), "AnalogueGain": float(gain)})
+    with _state_lock:
+        last = frame_seq
+    good, deadline = 0, time.time() + timeout_s + 10 * exp_us / 1e6
+    while time.time() < deadline:
+        with _state_lock:
+            img, seq, md = frame, frame_seq, frame_meta
+        if seq == last:
+            time.sleep(0.005)
+            continue
+        last = seq
+        e, g = md.get("ExposureTime"), md.get("AnalogueGain")
+        if e and g and abs(e - exp_us) <= 0.03 * exp_us + 50 and abs(g - gain) <= 0.04 * gain:
+            good += 1
+            if good >= 2:
+                return img, md
+    return None, md
+
+
+def fit_rows(profile, y0):
+    """Rows of the streak: the contiguous block around the brightest row that stays
+    above half its height (FWHM)."""
+    k = int(np.argmax(profile))
+    half = profile[k] / 2
+    lo, hi = k, k
+    while lo > 0 and profile[lo - 1] >= half:
+        lo -= 1
+    while hi < len(profile) - 1 and profile[hi + 1] >= half:
+        hi += 1
+    return y0 + lo, y0 + hi + 1
+
+
+@app.route("/auto_adjust", methods=["POST"])
+def auto_adjust():
+    """With the blank in the beam: lowest gain that works, exposure that puts the
+    brightest pixel at AUTO_TARGET of full scale, ROI rows fitted to the streak.
+    Discards dark and blank, which belong to the old settings."""
+    global selection
+    if picam2 is None:
+        return jsonify({"status": "error", "message": camera_error or "No camera"}), 503
+    with _state_lock:
+        roi, md = dict(selection), frame_meta
+    sat = saturation()
+    max_gain = float((picam2.camera_controls.get("AnalogueGain") or (1, 16, 1))[1] or 16)
+    exp, gain = float(md.get("ExposureTime") or DEFAULT_EXPOSURE_MS * 1000), 1.0
+    y0, y1 = max(0, roi["y1"] - AUTO_MARGIN_ROWS), min(frame_h, roi["y2"] + AUTO_MARGIN_ROWS)
+
+    img, black, peak, converged = None, 0.0, 0.0, False
+    for _ in range(12):
+        img, md = grab(exp, gain)
+        if img is None:
+            return jsonify({"status": "error", "message": "the camera did not apply the settings"}), 503
+        black = float(np.percentile(img, 5))          # most of the frame is dark
+        win = img[y0:y1, roi["x1"]:roi["x2"]]
+        peak = float(np.percentile(win, 99.9))        # ignores a stray hot pixel
+        target = black + AUTO_TARGET * (sat - black)
+        if peak >= sat - 1:                           # clipped: true level unknown, cut hard
+            factor = 0.4
+        else:
+            if abs(peak - target) <= 0.04 * (sat - black):
+                converged = True
+                break
+            factor = min(4.0, max(0.25, (target - black) / max(peak - black, 1.0)))
+        want = exp * gain * factor                    # signal is linear in exposure x gain
+        gain = 1.0
+        exp = want
+        if exp > AUTO_MAX_EXP_US:                     # out of exposure: only then use gain
+            gain, exp = min(max_gain, exp / AUTO_MAX_EXP_US), AUTO_MAX_EXP_US
+        exp = max(100.0, exp)
+        if gain >= max_gain and exp >= AUTO_MAX_EXP_US and factor > 1:
+            break                                     # not enough light even at the limit
+
+    if peak - black < 0.1 * (sat - black):            # no streak to fit: keep the ROI as it is
+        return jsonify({"status": "error", "message":
+                        f"not enough light (peak {peak:.0f} at {exp / 1000:.0f} ms, {gain:.1f}×). "
+                        "Is the lamp on and the ROI on the streak?"}), 422
+    profile = img[y0:y1, roi["x1"]:roi["x2"]].astype(float).mean(axis=1) - black
+    r1, r2 = fit_rows(profile, y0)
+    new_roi = sanitise_roi({"x1": roi["x1"], "y1": r1, "x2": roi["x2"], "y2": max(r2, r1 + 2)})
+    with _state_lock:
+        selection = new_roi
+        refs.clear()
+    save_json(ROI_FILE, new_roi)
+    msg = ("" if converged else "did not fully converge — " ) + (
+        f"{md.get('ExposureTime', 0) / 1000:.1f} ms · {md.get('AnalogueGain', 0):.2f}× · "
+        f"peak {peak:.0f}/{sat} · rows {r1}-{r2}")
+    return jsonify({"status": "success", "converged": converged, "message": msg,
+                    "exposure_us": md.get("ExposureTime"), "gain": md.get("AnalogueGain"),
+                    "peak": peak, "black": black, "roi": new_roi})
+
+
 @app.route("/set_control", methods=["POST"])
 def set_control():
     if picam2 is None:

@@ -275,6 +275,25 @@ async function measure(kind) {
   }
 }
 
+async function autoAdjust() {
+  if (!confirm('Put the blank in the beam, lamp on.\nAuto sets exposure, gain and the ROI rows, '
+    + 'and discards the current dark and blank.')) return;
+  const buttons = document.querySelectorAll('.measure-btn');
+  buttons.forEach((b) => (b.disabled = true));
+  $('readout').textContent = 'Auto adjusting…';
+  try {
+    const res = await fetch('/auto_adjust', { method: 'POST' });
+    const d = await res.json();
+    if (!res.ok) { alert('Auto adjust failed: ' + (d.message || res.status)); return; }
+    camInit = false;                                  // let the boxes pick up the new values
+    $('readout').textContent = 'Auto: ' + d.message;
+  } catch (e) {
+    alert('Auto adjust failed: the Pi did not answer.');
+  } finally {
+    buttons.forEach((b) => (b.disabled = false));
+  }
+}
+
 /* ------------------------------------------------- floating result window */
 let resultCharts = [];
 

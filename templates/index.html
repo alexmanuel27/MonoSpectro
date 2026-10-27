@@ -27,6 +27,7 @@
     <div class="roi-fields">
       <label>Frames <input type="number" id="framesNum" min="1" max="200" value="20"></label>
     </div>
+    <button onclick="autoAdjust()" class="btn btn-blue measure-btn" title="Blank in the beam first. Sets exposure, gain and ROI rows">Auto</button>
     <button onclick="measure('dark')" class="btn btn-grey measure-btn" title="Cover the light first. Downloads the dark CSV">Dark</button>
     <button onclick="measure('blank')" class="btn btn-grey measure-btn">Blank</button>
     <button id="btnAbs" onclick="measure('sample')" class="btn btn-green measure-btn" disabled>Save Abs</button>
@@ -46,9 +47,9 @@
     <div class="field">
       <div class="field-head">
         <label for="expRange">Exposure</label>
-        <div class="num"><input type="number" id="expNum" min="1" max="100" value="50"><span>ms</span></div>
+        <div class="num"><input type="number" id="expNum" min="1" max="200" value="50"><span>ms</span></div>
       </div>
-      <input type="range" id="expRange" min="1" max="100" value="50">
+      <input type="range" id="expRange" min="1" max="200" value="50">
     </div>
     <div class="field">
       <div class="field-head">
