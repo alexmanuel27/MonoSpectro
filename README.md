@@ -448,9 +448,10 @@ changing any of them discards both, and *Save Abs* refuses (409) if they no long
 5. **Dark.** Block the light (lamp off or a cap over the slit) and press it.
    Optional but recommended — it removes the sensor's offset and stray light.
 6. **Blank.** With the solvent-only cuvette in place, press it. *Save Abs* unlocks.
-7. **Save Abs.** Swap in the sample and press it. Your browser downloads a CSV and a
-   floating window plots absorbance and transmittance (drag it by its title bar, resize
-   it from the corner).
+7. **Save Abs.** Swap in the sample and press it. It asks for a file name (leave it
+   empty for `abs_<date>_<time>.csv`; cancel measures nothing), downloads the CSV and
+   opens a floating window with absorbance and transmittance in two stacked plots
+   (drag it by its title bar, resize it from the corner).
 
 Dark and Blank also download their own CSV (`dark_<date>_<time>.csv`,
 `blank_<date>_<time>.csv`) with the same `#` header, so every spectrum behind an
@@ -465,9 +466,8 @@ A = log10( max(I0 - D, 1) / max(I - D, 1) )
 The `max(…, 1)` guards against a division by zero. It also means a truly black column
 reports a ceiling rather than infinity — not an error, but not a number to trust.
 
-The file is named `abs_<date>_<time>.csv` and lands in your browser's download folder,
-**not on the Pi**. Rename it to something meaningful straight away; a folder of
-timestamps is unusable a month later.
+The file lands in your browser's download folder, **not on the Pi**. Give it a
+meaningful name when asked; a folder of timestamps is unusable a month later.
 
 ### Correcting absorbance live
 

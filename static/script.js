@@ -237,6 +237,12 @@ function updateROI() {
 async function measure(kind) {
   const frames = Math.max(1, Math.min(200, parseInt($('framesNum').value, 10) || 20));
   $('framesNum').value = frames;
+  let fileName = '';
+  if (kind === 'sample') {
+    const answer = prompt('File name for this sample (without .csv):', '');
+    if (answer === null) return;                              // cancelled: nothing measured
+    fileName = answer.trim().replace(/\.csv$/i, '').replace(/[\\/:*?"<>|]+/g, '_');
+  }
   const buttons = document.querySelectorAll('.measure-btn');
   buttons.forEach((b) => (b.disabled = true));
   $('readout').textContent = `Measuring ${kind} · ${frames} frames…`;
@@ -255,13 +261,13 @@ async function measure(kind) {
     const url = URL.createObjectURL(new Blob([text], { type: 'text/csv' }));
     const a = document.createElement('a');
     a.href = url;
-    a.download = name ? name[1] : `${kind}.csv`;
+    a.download = fileName ? `${fileName}.csv` : (name ? name[1] : `${kind}.csv`);
     a.click();
     URL.revokeObjectURL(url);
     const sat = Number(res.headers.get('X-Saturated-Columns') || 0);
     $('readout').textContent = `${kind} saved · max ${res.headers.get('X-Max')}`
       + (sat ? ` · ${sat} saturated columns!` : '');
-    if (kind === 'sample') showResult(text, name ? name[1] : '');
+    if (kind === 'sample') showResult(text, a.download);
   } catch (e) {
     alert(`Could not take the ${kind}: the Pi did not answer.`);
   } finally {
@@ -270,43 +276,42 @@ async function measure(kind) {
 }
 
 /* ------------------------------------------------- floating result window */
-let resultChart = null;
+let resultCharts = [];
 
 function showResult(csv, title) {
   const lines = csv.split('\n').filter((l) => l && !l.startsWith('#'));
   const cols = lines[0].split(',');
   const col = (n) => cols.indexOf(n);
   const rows = lines.slice(1).map((l) => l.split(','));
-  const pts = (c, f = Number) => rows.map((r) => ({ x: Number(r[col('Wavelength_nm')]),
-                                                     y: r[c] === '' ? null : f(r[c]) }));
-  const sets = [
-    { label: 'Absorbance', data: pts(col('abs')), borderColor: '#1baf7a', yAxisID: 'yA' },
-    { label: 'Transmittance %', data: pts(col('T_percent')), borderColor: '#2a78d6', yAxisID: 'yT' }
-  ];
-  if (col('abs_corrected') >= 0) {
-    sets.push({ label: 'Abs corrected', data: pts(col('abs_corrected')), borderColor: '#db2777',
-                yAxisID: 'yA' });
-  }
-  sets.forEach((d) => Object.assign(d, { borderWidth: 1.5, pointRadius: 0, fill: false }));
+  const pts = (c) => rows.map((r) => ({ x: Number(r[col('Wavelength_nm')]),
+                                        y: r[c] === '' ? null : Number(r[c]) }));
+  const line = (label, c, color) => ({ label, data: pts(c), borderColor: color,
+                                       borderWidth: 1.5, pointRadius: 0, fill: false });
+  const absSets = [line('Absorbance', col('abs'), '#1baf7a')];
+  if (col('abs_corrected') >= 0) absSets.push(line('Abs corrected', col('abs_corrected'), '#db2777'));
+  const xs = rows.map((r) => Number(r[col('Wavelength_nm')]));
   $('resultTitle').textContent = title || 'Result';
   $('resultWin').hidden = false;
-  if (resultChart) resultChart.destroy();
-  const axis = (text, color, pos) => ({ position: pos, ticks: { color }, grid: { color: '#2c2c31',
-    drawOnChartArea: pos === 'left' }, title: { display: true, text, color } });
-  resultChart = new Chart($('resultChart').getContext('2d'), {
+  resultCharts.forEach((c) => c.destroy());
+  const make = (canvas, sets, ytitle, xtitle) => new Chart($(canvas).getContext('2d'), {
     type: 'line', data: { datasets: sets },
     options: {
       responsive: true, maintainAspectRatio: false, animation: false, parsing: false,
       interaction: { mode: 'index', intersect: false },
-      plugins: { legend: { labels: { color: '#a1a1a8', boxWidth: 12 } } },
+      plugins: { legend: { display: sets.length > 1, labels: { color: '#a1a1a8', boxWidth: 12 } } },
       scales: {
-        x: { type: 'linear', ticks: { color: '#6b6b73' }, grid: { color: '#2c2c31' },
-             title: { display: true, text: 'Wavelength (nm)', color: '#6b6b73' } },
-        yA: axis('Absorbance', '#1baf7a', 'left'),
-        yT: axis('T (%)', '#2a78d6', 'right')
+        x: { type: 'linear', min: Math.min(...xs), max: Math.max(...xs),
+             ticks: { color: '#6b6b73' }, grid: { color: '#2c2c31' },
+             title: { display: !!xtitle, text: xtitle, color: '#6b6b73' } },
+        y: { ticks: { color: '#6b6b73' }, grid: { color: '#2c2c31' },
+             title: { display: true, text: ytitle, color: sets[0].borderColor } }
       }
     }
   });
+  resultCharts = [
+    make('resultAbs', absSets, 'Absorbance', ''),
+    make('resultT', [line('Transmittance', col('T_percent'), '#2a78d6')], 'T (%)', 'Wavelength (nm)')
+  ];
 }
 
 (function dragResult() {
