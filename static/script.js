@@ -148,6 +148,15 @@ function applyData(data) {
   chart.data.datasets[1].data = manualPoints.map((p) => ({ x: p.chartX, y: p.chartY }));
   chart.update('none');
 
+  const m = data.response_model;
+  $('respStatus').textContent = m ? 'ON' : 'OFF';
+  $('respStatus').className = 'badge ' + (m ? 'badge-ok' : 'badge-none');
+  $('respInfo').textContent = m
+    ? `Fitted ${m.fitted || '?'} on ${(m.pairs || []).join(', ') || '?'} · ${m.lambda_min}–${m.lambda_max} nm`
+      + (m.rmse_loo != null ? ` · error ${m.rmse_loo} (raw ${m.rmse_uncorrected})` : '')
+      + '. Save Abs adds abs_corrected.'
+    : 'No correction loaded. Save Abs writes only the raw absorbance.';
+
   const badge = $('calStatus');
   badge.textContent = data.is_calibrated ? 'CALIBRATED' : 'GENERIC';
   badge.className = 'badge ' + (data.is_calibrated ? 'badge-ok' : 'badge-none');
@@ -390,6 +399,27 @@ async function submitManualCal() {
 function resetCalibration() {
   if (!confirm('Delete the saved calibration?')) return;
   fetch('/delete_calibration', { method: 'POST' }).then(() => location.reload());
+}
+
+async function loadResponse(input) {
+  const file = input.files[0];
+  input.value = '';                                   // the same file can be chosen again
+  if (!file) return;
+  const form = new FormData();
+  form.append('file', file);
+  try {
+    const res = await fetch('/load_response', { method: 'POST', body: form });
+    const d = await res.json();
+    if (!res.ok) { alert('Could not load the correction: ' + d.message); return; }
+    $('readout').textContent = `Correction loaded: ${file.name}`;
+  } catch (e) {
+    alert('Could not load the correction: the Pi did not answer.');
+  }
+}
+
+function clearResponse() {
+  if (!confirm('Remove the absorbance correction?')) return;
+  fetch('/clear_response', { method: 'POST' });
 }
 
 /* ------------------------------------------------------------------- sync */

@@ -474,8 +474,9 @@ meaningful name when asked; a folder of timestamps is unusable a month later.
 
 ### Correcting absorbance live
 
-The model in *What the correction is* can run on the instrument. Put a `response.json`
-next to `app.py` and restart; every *Save Abs* then adds an `abs_corrected` column,
+The model in *What the correction is* can run on the instrument. Load a `response.json`
+from the **Abs correction** card (*Load .json*); it is checked, saved on the Pi and kept
+across restarts. Every *Save Abs* then adds an `abs_corrected` column,
 computed exactly as in the analysis (`spectro_math.apply_response`: 1 nm grid, 25 nm
 Savitzky-Golay, the model, clip at zero; empty outside the fitted range).
 
@@ -491,8 +492,12 @@ Refit with spectra measured through the RAW stream:
 python3 tools/fit_response.py my_monospectro_csvs/ my_reference_exports/ -o response.json
 ```
 
-It pairs files by name, prints leave-one-out RMSE next to the uncorrected error, and
-writes `response.json`. Only use it if the leave-one-out number is clearly better.
+It pairs files by name (dark_/blank_ files are skipped), recomputes absorbance from the
+raw intensities (subtracting the sensor black level, 64, if a file was saved without a
+dark), fits only where the reference absorbance is at most 1.2 (`--max-ref`) because above
+that MonoSpectro's absorbance flattens from stray light, prints leave-one-out RMSE next to
+the uncorrected error, and writes `response.json`. Only use it if the leave-one-out number
+is clearly better. On RAW data the quadratic term is not needed (`--quadratic` adds it).
 
 ### Calibrating the wavelength axis
 
@@ -613,6 +618,8 @@ Useful if you want to script the instrument instead of clicking it.
 | GET | `/video_feed` | — | MJPEG stream, grayscale, JPEG quality 70 |
 | POST | `/spectrum` | `{"selection": {x1,y1,x2,y2}}`, optional | `{wavelengths, intensities, pixels, is_calibrated, coeffs, roi, camera_error, saturation, pixel_format, exposure_us, gain, dark_at, blank_at, response_model}` |
 | POST | `/auto_adjust` | — | `{converged, message, exposure_us, gain, peak, black, roi}`; 422 if there is not enough light |
+| POST | `/load_response` | multipart `file` (the JSON) | `{status, model}`; 400 if it is not a valid model |
+| POST | `/clear_response` | — | `{status}` |
 | POST | `/measure` | `{"kind": "dark"\|"blank"\|"sample", "frames": n}` | dark/blank: JSON status; sample: the CSV (409 without a blank or if settings changed) |
 | POST | `/calibrate_manual` | `{"points": [{pixel, wavelength}, …]}` | `{"status", "coeffs", "degree"}` |
 | POST | `/calibrate_samples` | multipart: `diy_0`, `com_0`, `diy_1`, … | `{"status", "count", "degree", "coeffs", "skipped"}` |

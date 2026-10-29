@@ -85,6 +85,19 @@
 
   <section class="card">
     <div class="card-head">
+      <h2>Abs correction</h2>
+      <span id="respStatus" class="badge badge-none">OFF</span>
+    </div>
+    <p class="hint" id="respInfo">No correction loaded. Save Abs writes only the raw absorbance.</p>
+    <input type="file" id="respFile" accept=".json,application/json" hidden onchange="loadResponse(this)">
+    <div class="row">
+      <button onclick="$('respFile').click()" class="btn btn-blue block">Load .json</button>
+      <button onclick="clearResponse()" class="btn btn-ghost">Remove</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="card-head">
       <h2>Marked points</h2>
       <span id="pointCount" class="counter">0</span>
     </div>

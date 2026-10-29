@@ -84,9 +84,21 @@ def load_settings():
         selection = sanitise_roi(load_json(ROI_FILE))
     except (ValueError, TypeError):
         selection = sanitise_roi(DEFAULT_ROI)
-    model = load_json(RESPONSE_FILE)
-    needed = {"g0", "g1", "h", "lambda_min", "lambda_max"}
-    response_model = model if isinstance(model, dict) and needed <= model.keys() else None
+    response_model = valid_model(load_json(RESPONSE_FILE))
+
+
+def valid_model(model):
+    """The response model if it has every coefficient as a finite number, else None."""
+    needed = ("g0", "g1", "h", "lambda_min", "lambda_max")
+    if not isinstance(model, dict) or not all(k in model for k in needed):
+        return None
+    try:
+        vals = [float(model[k]) for k in needed] + [float(model.get("smooth_nm", 25))]
+    except (TypeError, ValueError):
+        return None
+    if not all(np.isfinite(vals)) or vals[3] >= vals[4]:
+        return None
+    return model
 
 
 def save_json(path, payload):
@@ -281,7 +293,7 @@ def get_spectrum():
         "gain": md.get("AnalogueGain"),
         "dark_at": dark_at,
         "blank_at": blank_at,
-        "response_model": response_model is not None,
+        "response_model": response_model,
         "camera_error": camera_error,
     })
 
@@ -388,6 +400,36 @@ def store_fit(coeffs):
         calibration_coeffs = list(coeffs)
     save_json(CAL_FILE, {"coeffs": list(coeffs)})
     return True, None
+
+
+@app.route("/load_response", methods=["POST"])
+def load_response():
+    """Upload the response.json made by tools/fit_response.py; it is checked, saved
+    on the Pi and used from the next Save Abs on."""
+    global response_model
+    f = request.files.get("file")
+    try:
+        model = json.load(f) if f else request.get_json(silent=True)
+    except (ValueError, UnicodeDecodeError):
+        model = None
+    model = valid_model(model)
+    if model is None:
+        return jsonify({"status": "error", "message":
+                        "not a response model: needs numeric g0, g1, h, lambda_min, lambda_max"}), 400
+    save_json(RESPONSE_FILE, model)
+    with _state_lock:
+        response_model = model
+    return jsonify({"status": "success", "model": model})
+
+
+@app.route("/clear_response", methods=["POST"])
+def clear_response():
+    global response_model
+    with _state_lock:
+        response_model = None
+    if os.path.exists(RESPONSE_FILE):
+        os.remove(RESPONSE_FILE)
+    return jsonify({"status": "success"})
 
 
 @app.route("/delete_calibration", methods=["POST"])

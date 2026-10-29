@@ -119,3 +119,7 @@ DATOS_V3/
 
 # Local working material, never published (old analysis versions, exploratory tests)
 _local/
+
+# Calibration measurements (raw data, never published)
+calibracion/
+response.json
