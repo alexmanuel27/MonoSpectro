@@ -8,7 +8,7 @@ samples measured on the reference instrument, as .xlsx/.csv with wavelength in t
 first column and absorbance in the second. Files are paired by name (lime.csv with
 lime.xlsx). Model: A_ref = (g0 + g1 t) A_dev [+ h A_dev^2 with --quadratic],
 25-nm Savitzky-Golay on A_dev, 420-780 nm, fitted where A_ref <= --max-ref.
-Load the resulting JSON from the web interface (Calibration card) or copy it next
+Load the resulting JSON from the web interface (Abs correction card) or copy it next
 to app.py as response.json.
 It prints leave-one-out RMSE next to the do-nothing baseline: check it before using
 the file."""
@@ -119,7 +119,7 @@ def main():
              "fitted": time.strftime("%Y-%m-%d")}
     with open(a.out, "w") as f:
         json.dump(model, f, indent=1)
-    print(f"wrote {a.out} - load it from the web interface (Calibration card, Load correction)")
+    print(f"wrote {a.out} - load it from the web interface (Abs correction card, Load .json)")
 
 
 if __name__ == "__main__":
